@@ -11,7 +11,7 @@ import random
 from .matching import normalized, title_key
 from .models import OPEN_ALGORITHM_VERSION, OpenRequest
 from .picker import PROXY_LABEL, Funnel, PickRow, RecordingPicker
-from .scoring import params_for, rank_slots, relevance, shortlist, tag_vector
+from .scoring import params_for, rank_slots, relevance_ex, shortlist, tag_vector
 from .walk import BeamWalk, WalkData
 
 
@@ -72,27 +72,40 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
     locked = locked_rows(request, walk) if request.include_inputs else []
     add, reserves = target_counts(request, len(locked))
     total = add + reserves
-    rel = relevance(walk, params)
+    res = relevance_ex(walk, params, add)
     if allowed is not None:
-        rel = {a: v for a, v in rel.items() if a in allowed}
+        res.rel = {a: v for a, v in res.rel.items() if a in allowed}
     if not offline:
         # Tags (and names) only for the shortlist that needs a tag distance, one MB call per 25.
-        await BeamWalk(data).fetch_tags(shortlist(rel, max(60, total * 2)), walk)
-        rel = relevance(walk, params)
+        wanted = res.shortlist + shortlist(res.rel, max(60, total * 2))
+        await BeamWalk(data).fetch_tags(wanted, walk)
+        res = relevance_ex(walk, params, add)
+    rel = res.rel
     funnel.counts["artists_reached"] = len(walk.hops)
     funnel.counts["artists_scored"] = len(rel)
-    if params.lam:
-        # Diversity needs tag data, which was fetched for the shortlist only. Ranking slots over
-        # untagged artists would reward having no data, so restrict to the tagged ones.
-        rel = {a: v for a, v in rel.items() if walk.tags.get(a)}
+    roots = {i.mbid for i in walk.seeds.values() if i.mbid}
+    if not params.exclude_near and params.own_songs == "off":
+        rel = {a: v for a, v in rel.items() if a not in roots}
+    # Untagged artists stay in (rank_slots gives them a neutral diversity penalty).
     tag_vecs = {a: tag_vector(t) for a, t in walk.tags.items() if t}
     names = {a: walk.names.get(a, "") for a in rel}
     for a in [a for a in rel if not names[a]]:
         funnel.dropped["artist:no_name"] += 1
         rel.pop(a)
+    group_cap = None
+    if not params.exclude_near and params.own_songs == "limited":
+        group_cap = (roots, math.ceil(add / 3))  # seed artists: about a third of the slots
     exclude = _locked_keys(locked)
     slots = rank_slots(
-        rel, tag_vecs, params.gamma, params.lam, params.per_artist, total * 2, params.seed
+        rel,
+        tag_vecs,
+        params.gamma,
+        params.lam,
+        params.per_artist,
+        total * 2,
+        params.seed,
+        bonus={a: 1.0 for a in res.protected},
+        group_cap=group_cap,
     )
     chosen = await picker.collect(slots, names, walk, total, exclude)
     if len(chosen) < total and params.per_artist == 1 and rel:
@@ -115,6 +128,7 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
         for pick, score in extra:
             pick.flags.append("second track from this artist (pool was short)")
         chosen += extra
+    funnel.notices = res.notes
     return params, locked, add, reserves, chosen
 
 
@@ -167,6 +181,7 @@ def _document(request, walk, picker, funnel, rows, add, locked, status, message=
             },
             "proxy": PROXY_LABEL,
             "warnings": [message] if message else [],
+            "notices": getattr(funnel, "notices", []),
         },
         "algorithm_version": OPEN_ALGORITHM_VERSION,
         "tracks": rows,

@@ -138,7 +138,17 @@ def percentile(values):
 
 
 def rank_slots(
-    relevance, tag_vecs, gamma, lam, per_artist, limit, seed=42, skip=None, already=None
+    relevance,
+    tag_vecs,
+    gamma,
+    lam,
+    per_artist,
+    limit,
+    seed=42,
+    skip=None,
+    already=None,
+    bonus=None,
+    group_cap=None,
 ):
     """Greedy MMR ordering of (artist, k) track slots.
 
@@ -154,6 +164,9 @@ def rank_slots(
     order = sorted(relevance)
     rng.shuffle(order)
     tiebreak = {a: i for i, a in enumerate(order)}
+    bonus = bonus or {}
+    group, cap = group_cap or (set(), None)  # e.g. the seed artists and their combined cap
+    group_taken = 0
     taken = defaultdict(int, already or {})  # slots an artist already holds (second passes)
     chosen, slots = [a for a, k in (already or {}).items() if k], []
     skip = set(skip or ())
@@ -163,7 +176,9 @@ def rank_slots(
             k = taken[a]
             if k >= per_artist or (a, k) in skip:
                 continue
-            score = (1 - lam) * rel * (gamma**k)
+            if cap is not None and a in group and group_taken >= cap:
+                continue
+            score = (1 - lam) * rel * (gamma**k) + (bonus.get(a, 0.0) if k == 0 else 0.0)
             if k:
                 score -= lam  # another track by a chosen artist is maximally "similar" to itself
             elif lam and chosen:
@@ -177,6 +192,8 @@ def rank_slots(
         if best is None:
             break
         slots.append((best, taken[best], best_score))
+        if cap is not None and best in group:
+            group_taken += 1
         if taken[best] == 0:
             chosen.append(best)
         taken[best] += 1
@@ -195,6 +212,10 @@ class Params:
     exclude_near: bool
     seed: int = 42
     alpha: float = 0.3
+    own_songs: str = "limited"
+    outside_method: str = "per_seed"
+    beta: float = 0.5  # degree discount exponent: 0.5 = 1/sqrt(in-degree), 1.0 = 1/in-degree
+    floor: float = 0.15  # coherence gate: tag cosine to the seed must reach this
 
 
 def params_for(request) -> Params:
@@ -209,6 +230,8 @@ def params_for(request) -> Params:
         per_artist=preset.per_artist,
         exclude_near=preset.exclude_near,
         seed=request.seed,
+        own_songs=getattr(request, "own_songs", "limited"),
+        outside_method=getattr(request, "outside_method", "per_seed"),
     )
 
 
@@ -297,12 +320,99 @@ def direct_neighbours(walk):
     return near
 
 
+@dataclass
+class Relevance:
+    rel: dict
+    protected: set  # artists guaranteed a slot (per-seed minimum quota)
+    shortlist: list  # artists whose tags are needed (per-seed shortlists, or the top overall)
+    notes: list
+
+
+def in_degree(neighbours):
+    """How many fetched neighbour lists mention each artist: a cheap 'hub' measure."""
+    deg = defaultdict(int)
+    for lst in neighbours.values():
+        for v, _ in lst:
+            deg[v] += 1
+    return deg
+
+
+def seed_spread(walk):
+    """Mean pairwise tag cosine between seeds (None when it cannot be measured)."""
+    vecs = [tag_vector(walk.tags[i.mbid]) for i in usable_seeds(walk) if walk.tags.get(i.mbid)]
+    pairs = [cosine(a, b) for n, a in enumerate(vecs) for b in vecs[n + 1 :]]
+    return sum(pairs) / len(pairs) if pairs else None
+
+
+def outside_per_seed(walk, params, add=0, top_k=40):
+    """Mode c, one seed at a time, then merged.
+
+    For each seed: random walk with restart from its own profile (artist plus songs), excluding
+    all seeds and their direct neighbours; discount hubs by in-degree**beta; gate on tag cosine to
+    THAT seed (untagged artists are kept with a neutral penalty, never dropped); fuse the
+    discounted-walk ranking with the seed's own tag ranking by reciprocal rank. The per-seed
+    lists are merged by reciprocal rank, and each seed is guaranteed ~add / (2k) slots."""
+    seeds = usable_seeds(walk)
+    excluded = {i.mbid for i in seeds} | direct_neighbours(walk)
+    deg = in_degree(walk.neighbours)
+    per_seed, short = {}, []
+    for info in seeds:
+        walked = ppr(walk.neighbours, restart_distribution(walk, info, params), params.alpha)
+        disc = {
+            c: v / max(1, deg[c]) ** params.beta
+            for c, v in walked.items()
+            if c not in excluded and v > 0
+        }
+        short += sorted(disc, key=lambda c: (-disc[c], c))[:top_k]
+        mine = tag_vector(walk.tags.get(info.mbid, []))
+        kept, tag_scores = {}, {}
+        for c, v in disc.items():
+            tags = walk.tags.get(c)
+            cos = cosine(mine, tag_vector(tags)) if (tags and mine) else None
+            if cos is not None and cos < params.floor:
+                continue  # coherence gate
+            kept[c] = v if cos is not None else v * 0.5  # untagged: neutral penalty, not dropped
+            if cos is not None:
+                tag_scores[c] = cos
+        per_seed[info.mbid] = rrf([kept] + ([tag_scores] if tag_scores else [])) if kept else {}
+    live = {m: s for m, s in per_seed.items() if s}
+    notes = []
+    spread = seed_spread(walk)
+    if len(seeds) > 1 and spread is not None and spread < 0.25:
+        notes.append(
+            f"Your seeds are far apart (average tag similarity {spread:.2f}). Out-of-network mode "
+            "searches around each seed separately and merges the results, so expect variety."
+        )
+    if not live:
+        return Relevance({}, set(), list(dict.fromkeys(short)), notes)
+    fused = rrf(list(live.values()))
+    top = max(fused.values()) or 1.0
+    quota = math.ceil(add / (2 * len(live))) if add else 0
+    protected = set()
+    for scores in live.values():
+        protected.update(sorted(scores, key=lambda c: (-scores[c], c))[:quota])
+    rel = {c: v / top for c, v in fused.items()}
+    return Relevance(rel, protected, list(dict.fromkeys(short)), notes)
+
+
+def relevance_ex(walk, params, add=0):
+    seeds = usable_seeds(walk)
+    if not seeds:
+        return Relevance({}, set(), [], [])
+    if params.exclude_near and params.outside_method == "per_seed":
+        return outside_per_seed(walk, params, add)
+    rel = relevance(walk, params)
+    return Relevance(rel, set(), shortlist(rel, 60), [])
+
+
 def relevance(walk, params):
     """{artist MBID: relevance in [0, 1]} for the mode, from the fetched data alone."""
     seeds = usable_seeds(walk)
     roots = {i.mbid for i in seeds}
     if not seeds:
         return {}
+    if params.exclude_near and params.outside_method == "per_seed":
+        return outside_per_seed(walk, params).rel
     if params.exclude_near:
         excluded = roots | direct_neighbours(walk)
         restarts = {i.mbid: restart_distribution(walk, i, params) for i in seeds}
