@@ -61,9 +61,10 @@ def test_lambda_diversifies_and_gamma_penalises_repeats():
     diverse = [a for a, k, _ in rank_slots(rel, tags, 1.0, 0.7, 1, 3)]
     assert diverse[:2] == ["a", "c"]  # b is a near-duplicate of a, so c jumps ahead
     # gamma: with two slots allowed, a repeat of "a" must beat a weaker artist only if gamma is high
-    keep = rank_slots({"a": 1.0, "b": 0.5}, {}, 1.0, 0.0, 2, 4)
+    three = {"a": 1.0, "b": 0.5, "c": 0.1}
+    keep = rank_slots(three, {}, 1.0, 0.0, 2, 4)
     assert [(a, k) for a, k, _ in keep][:2] == [("a", 0), ("a", 1)]
-    damp = rank_slots({"a": 1.0, "b": 0.5}, {}, 0.3, 0.0, 2, 4)
+    damp = rank_slots(three, {}, 0.3, 0.0, 2, 4)
     assert [(a, k) for a, k, _ in damp][:2] == [("a", 0), ("b", 0)]
 
 
@@ -78,7 +79,7 @@ def test_slots_are_deterministic_and_respect_the_cap():
 def test_presets_match_the_brief():
     a, b, c = MODES["within"], MODES["combined"], MODES["outside"]
     assert (a.depth, a.gamma, a.lam) == (1, 1.0, 0.0) and not a.exclude_near
-    assert 1 < b.depth <= 2 and 0.5 <= b.gamma <= 0.7 and 0 < b.lam < c.lam
+    assert 1 < b.depth <= 2 and 0.5 <= b.gamma <= 0.7 and 0 < b.lam < c.lam <= 0.5
     assert c.exclude_near and c.per_artist == 1 and c.depth >= 2
     assert cosine(tag_vector(["x"]), tag_vector(["x"])) == pytest.approx(1.0)
 
@@ -102,6 +103,20 @@ def test_second_pass_slots_continue_from_taken_counts():
 
 def test_untagged_artists_are_not_rewarded_for_having_no_data():
     rel = {"known": 1.0, "other": 0.9, "ghost": 0.2}
-    tags = {"known": tag_vector(["rock"]), "other": tag_vector(["rock"])}  # ghost has no tags
+    tags = {"known": tag_vector(["rock"]), "other": tag_vector(["rock", "jazz"])}  # ghost: none
     slots = rank_slots(rel, tags, 0.0, 0.5, 1, 3)
     assert slots[0][0] == "known" and slots[-1][0] == "ghost"  # not promoted by missing tags
+
+
+def test_a_steep_relevance_tail_cannot_swamp_the_diversity_term():
+    # raw scores: one artist near 1, the rest near 0.05. By raw score a similarity penalty would
+    # dominate; by rank the second-best artist still outranks an unrelated, much weaker one.
+    rel = {"top": 1.0, "second": 0.06, "weak": 0.05, "weaker": 0.04}
+    tags = {
+        "top": tag_vector(["rock"]),
+        "second": tag_vector(["rock", "indie"]),
+        "weak": tag_vector(["jazz"]),
+        "weaker": tag_vector(["jazz"]),
+    }
+    slots = [a for a, _, _ in rank_slots(rel, tags, 0.0, 0.2, 1, 4)]
+    assert slots[:2] == ["top", "second"]

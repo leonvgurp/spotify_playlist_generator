@@ -119,9 +119,22 @@ class Preset:
 
 MODES = {
     "within": Preset(depth=1, gamma=1.0, lam=0.0, per_artist=3, exclude_near=False),
-    "combined": Preset(depth=2, gamma=0.6, lam=0.3, per_artist=3, exclude_near=False),
-    "outside": Preset(depth=3, gamma=0.0, lam=0.6, per_artist=1, exclude_near=True),
+    "combined": Preset(depth=2, gamma=0.6, lam=0.2, per_artist=3, exclude_near=False),
+    "outside": Preset(depth=3, gamma=0.0, lam=0.4, per_artist=1, exclude_near=True),
 }
+
+
+def percentile(values):
+    """{id: score} -> {id: 1 for the best .. 0 for the worst}. Scale-free, unlike raw scores.
+
+    Equal scores share one percentile, so ties are still decided by the seeded tie-break."""
+    order = sorted(values, key=lambda i: (-values[i], i))
+    n = len(order)
+    out, first = {}, {}
+    for k, i in enumerate(order):
+        first.setdefault(values[i], k)
+        out[i] = 1.0 - first[values[i]] / max(1, n - 1)
+    return out
 
 
 def rank_slots(
@@ -133,6 +146,10 @@ def rank_slots(
     where k_c is how many slots artist c already has. A repeat by an already-chosen artist counts
     as fully similar to itself (penalty lam), on top of gamma. Ties break by a seeded shuffle.
     """
+    # Relevance has a steep long tail (one artist near 1, most near 0.1), which a tag-similarity
+    # penalty of up to 1 would swamp. Trading off on rank percentile keeps gamma and lambda
+    # meaningful whatever the raw scores' scale.
+    relevance = percentile(relevance)
     rng = random.Random(f"{seed}:slots")
     order = sorted(relevance)
     rng.shuffle(order)
