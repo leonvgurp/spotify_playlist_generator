@@ -39,6 +39,9 @@ class FakeData:
             for a, t in pairs
         ]
 
+    async def recording_search(self, query):
+        return []
+
     async def canonical_rows(self, mbids):
         return [
             {"recording_mbid": m, "canonical_recording_mbid": m.replace("rec-", "canon-")}

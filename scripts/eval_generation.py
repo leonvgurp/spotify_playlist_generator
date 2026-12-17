@@ -20,6 +20,7 @@ from playlist_garden.config import Settings
 from playlist_garden.generate import generate
 from playlist_garden.models import OpenRequest, SeedInput, SongInput
 from playlist_garden.open_data import DiskCache, Metrics, OpenData, RateLimiter
+from playlist_garden.popularity import ListenBrainzPopularity
 
 OUT = Path("data/benchmark/eval")
 
@@ -51,7 +52,9 @@ SETS = {
 }
 
 
-async def run_one(client, cache, limiter, contact, name, mode, seed_list, count):
+async def run_one(
+    client, cache, limiter, contact, name, mode, seed_list, count, source="musicbrainz", token=""
+):
     metrics = Metrics()
     data = OpenData(client, metrics, cache=cache, contact=contact, mb_limiter=limiter)
     cache.hits.clear()
@@ -59,7 +62,8 @@ async def run_one(client, cache, limiter, contact, name, mode, seed_list, count)
     req = OpenRequest(seeds=seed_list, mode=mode, count=count, length_mode="total", seed=42)
     started = time.perf_counter()
     try:
-        doc = await generate(data, req)
+        pop = ListenBrainzPopularity(client, token, cache=cache, metrics=metrics) if token else None
+        doc = await generate(data, req, popularity=pop, candidate_source=source)
     except Exception as exc:  # report, keep going
         print(f"\n### {name} / {mode}: FAILED {type(exc).__name__}: {exc}")
         return None
@@ -89,6 +93,9 @@ def show(name, mode, wall, summary, hit_rates, doc):
         f"503 backoff {mb.get('backoff_s', 0)}s ({mb.get('throttled', 0)} throttled) | "
         f"response time {mb.get('time_s', 0)}s"
     )
+    lb = summary.get("listenbrainz:popularity")
+    if lb:
+        print(f"  ListenBrainz: {lb['calls']} calls, response time {lb['time_s']}s")
     print(
         "  labs: "
         + ", ".join(
@@ -137,6 +144,12 @@ async def main():
     ap.add_argument("--sets", default=",".join(SETS))
     ap.add_argument("--modes", default="within,combined,outside")
     ap.add_argument("--count", type=int, default=30)
+    ap.add_argument(
+        "--candidate-source",
+        default="musicbrainz",
+        choices=["musicbrainz", "listenbrainz"],
+        help="where per-artist candidate recordings come from (listenbrainz needs the token)",
+    )
     ap.add_argument("--cache", default="", help="MusicBrainz cache file (default: the shared one)")
     ap.add_argument("--custom", default="", help='"Artist A; Artist B:Song 1|Song 2"')
     ap.add_argument("--name", default="custom")
@@ -148,7 +161,12 @@ async def main():
     if args.custom:
         sets = {args.name: seeds(*[s.strip() for s in args.custom.split(";") if s.strip()])}
         args.sets = args.name
-    contact = Settings.load().open_data_contact
+    settings = Settings.load()
+    contact = settings.open_data_contact
+    # the token is used ONLY for the ListenBrainz client; it is never printed or stored
+    token = settings.listenbrainz_token if args.candidate_source == "listenbrainz" else ""
+    if args.candidate_source == "listenbrainz" and not token:
+        raise SystemExit("LISTENBRAINZ_TOKEN is not set.")
     path = Path(args.cache) if args.cache else OUT / "eval_cache.sqlite3"
     OUT.mkdir(parents=True, exist_ok=True)
     if args.fresh_cache:
@@ -159,7 +177,16 @@ async def main():
         for name in [s.strip() for s in args.sets.split(",")]:
             for mode in args.modes.split(","):
                 res = await run_one(
-                    client, cache, limiter, contact, name, mode, sets[name], args.count
+                    client,
+                    cache,
+                    limiter,
+                    contact,
+                    name,
+                    mode,
+                    sets[name],
+                    args.count,
+                    args.candidate_source,
+                    token,
                 )
                 if res:
                     results.append(res)

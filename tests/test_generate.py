@@ -44,6 +44,10 @@ class FakeData:
                 )
         return out
 
+    async def recording_search(self, query):
+        self.calls.append("recording-search")
+        return []
+
     async def canonical_rows(self, mbids):
         self.calls.append("canon")
         return [
