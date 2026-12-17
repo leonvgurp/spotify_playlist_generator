@@ -156,3 +156,147 @@ def rank_slots(relevance, tag_vecs, gamma, lam, per_artist, limit, seed=42, skip
             chosen.append(best)
         taken[best] += 1
     return slots
+
+
+# --- seed profiles and relevance ---------------------------------------------------------------------
+@dataclass(frozen=True)
+class Params:
+    mode: str
+    gamma: float
+    lam: float
+    song_weight: float
+    depth: int
+    per_artist: int
+    exclude_near: bool
+    seed: int = 42
+    alpha: float = 0.3
+
+
+def params_for(request) -> Params:
+    """Mode preset, overridden by any gamma / lambda the user set. `song_weight` defaults to 0.5."""
+    preset = MODES[request.mode]
+    return Params(
+        mode=request.mode,
+        gamma=preset.gamma if request.gamma is None else request.gamma,
+        lam=preset.lam if request.lam is None else request.lam,
+        song_weight=request.song_weight,
+        depth=preset.depth,
+        per_artist=preset.per_artist,
+        exclude_near=preset.exclude_near,
+        seed=request.seed,
+    )
+
+
+def path_similarity(neighbours, root, depth):
+    """Scale-free similarity from `root` over fetched neighbour lists (best product along a path).
+
+    One hop is score / that list's maximum; two hops multiply the two. First arrival wins, so an
+    artist keeps its shortest-hop value."""
+    best, frontier = {root: 1.0}, [root]
+    for _ in range(depth):
+        nxt = {}
+        for u in frontier:
+            for v, s in scale_free(neighbours.get(u, [])).items():
+                value = best[u] * s
+                if v not in best and value > nxt.get(v, 0.0):
+                    nxt[v] = value
+        best.update(nxt)
+        frontier = list(nxt)
+    best.pop(root)
+    return best
+
+
+def song_distribution(song):
+    """{artist MBID: closeness of that artist's recordings to this seed song}, divided by max."""
+    best = {}
+    for n in song.neighbours:
+        for artist in n.artist_mbids:
+            best[artist] = max(best.get(artist, 0.0), n.score)
+    return scale_free(list(best.items()))
+
+
+def seed_songs(walk, info):
+    """Distributions for this seed's songs that have data. Songs without data are dropped."""
+    return [
+        song_distribution(s) for s in walk.songs.values() if s.seed_key == info.key and s.neighbours
+    ]
+
+
+def mean_distribution(dists):
+    """Songs are AVERAGED, never summed: 1 song and 10 songs carry the same total weight."""
+    keys = {k for d in dists for k in d}
+    return {k: sum(d.get(k, 0.0) for d in dists) / len(dists) for k in keys}
+
+
+def seed_vector(walk, info, params):
+    """One seed's fused, L2-normalised candidate vector.
+
+    Graph mode mixes at score level: (1 - w) * sim(a, c) + w * mean(sim(s, c)), w = song_weight.
+    With no usable songs the profile is the artist alone. Graph and tag rankings are then fused
+    by reciprocal rank."""
+    graph = path_similarity(walk.neighbours, info.mbid, params.depth)
+    dists = seed_songs(walk, info)
+    w = params.song_weight if dists else 0.0
+    mean = mean_distribution(dists) if dists else {}
+    mixed = {c: (1 - w) * graph.get(c, 0.0) + w * mean.get(c, 0.0) for c in set(graph) | set(mean)}
+    mixed.pop(info.mbid, None)
+    mine = tag_vector(walk.tags.get(info.mbid, []))
+    tag_scores = {
+        c: s for c in mixed if c in walk.tags and (s := cosine(mine, tag_vector(walk.tags[c]))) > 0
+    }
+    return l2_normalize(rrf([mixed] + ([tag_scores] if tag_scores else [])))
+
+
+def restart_distribution(walk, info, params):
+    """Mode c's seed profile as a random-walk restart: artist mass (1 - w) plus song mass w."""
+    dists = seed_songs(walk, info)
+    if not dists:
+        return {info.mbid: 1.0}
+    w = params.song_weight
+    song_mass = mean_distribution(dists)
+    total = sum(song_mass.values()) or 1.0
+    out = {info.mbid: 1.0 - w}
+    for k, v in song_mass.items():
+        out[k] = out.get(k, 0.0) + w * v / total
+    return out
+
+
+def usable_seeds(walk):
+    return [i for i in walk.seeds.values() if i.mbid]
+
+
+def direct_neighbours(walk):
+    near = set()
+    for info in usable_seeds(walk):
+        near.update(n for n, _ in walk.neighbours.get(info.mbid, []))
+    return near
+
+
+def relevance(walk, params):
+    """{artist MBID: relevance in [0, 1]} for the mode, from the fetched data alone."""
+    seeds = usable_seeds(walk)
+    roots = {i.mbid for i in seeds}
+    if not seeds:
+        return {}
+    if params.exclude_near:
+        excluded = roots | direct_neighbours(walk)
+        restarts = {i.mbid: restart_distribution(walk, i, params) for i in seeds}
+        raw = outside_scores(
+            walk.neighbours, [i.mbid for i in seeds], restarts, excluded, params.alpha
+        )
+        if not raw:
+            return {}
+        low, high = min(raw.values()), max(raw.values())
+        return {k: (v - low) / (high - low) if high > low else 1.0 for k, v in raw.items()}
+    total = defaultdict(float)
+    for info in seeds:  # every profile weighs the same: w_a = 1
+        for c, v in seed_vector(walk, info, params).items():
+            total[c] += v / len(seeds)
+    top = max(total.values(), default=0.0) or 1.0
+    rel = {c: v / top for c, v in total.items() if c not in roots}
+    rel.update({m: 1.0 for m in roots})  # in-network modes include the seeds themselves
+    return rel
+
+
+def shortlist(rel, size=60):
+    return [a for a, _ in sorted(rel.items(), key=lambda kv: (-kv[1], kv[0]))[:size]]

@@ -337,8 +337,10 @@ class OpenData:
                 self._store(("sp", m), found.get(m, []))
         return [self._lookup(("sp", m))[1] for m in mbids]
 
-    async def artist_tags(self, mbids):
-        """MB tags for many artists in ONE search per 25 (`arid:(a OR b ...)`), cached per artist."""
+    async def artist_cards(self, mbids):
+        """{mbid: {"name", "tags"}} for many artists: ONE MB search per 25 (`arid:(a OR b ...)`).
+
+        Cached per artist (30 days on disk), so a repeat run costs no MusicBrainz calls."""
         mbids = list(dict.fromkeys(mbids))
         missing = [m for m in mbids if not self._lookup(("tags", m))[0]]
         for i in range(0, len(missing), 25):
@@ -352,6 +354,13 @@ class OpenData:
             )
             by_id = {a["id"]: a for a in found.get("artists", [])}
             for m in chunk:
-                tags = sorted(by_id.get(m, {}).get("tags", []), key=lambda t: -t["count"])
-                self._store(("tags", m), [t["name"] for t in tags][:10])
+                card = by_id.get(m, {})
+                tags = sorted(card.get("tags", []), key=lambda t: -t["count"])
+                self._store(
+                    ("tags", m),
+                    {"name": card.get("name", ""), "tags": [t["name"] for t in tags][:10]},
+                )
         return {m: self._lookup(("tags", m))[1] for m in mbids}
+
+    async def artist_tags(self, mbids):
+        return {m: c["tags"] for m, c in (await self.artist_cards(mbids)).items()}
