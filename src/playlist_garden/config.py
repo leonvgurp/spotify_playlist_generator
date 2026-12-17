@@ -13,6 +13,8 @@ class Settings:
     data_dir: Path = Path("data")
     # Contact URL or email appended to the User-Agent of MusicBrainz/ListenBrainz requests.
     open_data_contact: str = ""
+    # Hard cap on Spotify searches per run (used by the later conversion step, never by generation).
+    spotify_search_cap: int = 20
 
     @classmethod
     def load(cls):
@@ -23,4 +25,5 @@ class Settings:
             lastfm_api_key=os.getenv("LASTFM_API_KEY", ""),
             data_dir=Path(os.getenv("PLAYLIST_DATA_DIR", "data")),
             open_data_contact=os.getenv("OPEN_DATA_CONTACT", ""),
+            spotify_search_cap=int(os.getenv("SPOTIFY_SEARCH_CAP", "20")),
         )

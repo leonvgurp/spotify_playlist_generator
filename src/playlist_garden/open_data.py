@@ -94,14 +94,20 @@ class RateLimiter:
         return delay
 
 
+PERSISTED = {"mb", "tags"}  # only MusicBrainz lookups are cached on disk
+
+
 class DiskCache:
-    """24 h persistent cache for open-data lookups only (never Spotify). Misses are cached too.
+    """30-day persistent cache for MusicBrainz lookups only (never Spotify, never labs).
+
+    Name -> MBID matches, artist tags and per-artist single candidates change slowly, and MB is
+    the rate-limited source. Misses are cached too.
 
     Stored values are public catalogue data keyed by MBID or by the names the user typed, in a
     file under the git-ignored data directory with owner-only permissions.
     """
 
-    def __init__(self, path, ttl=24 * 3600):
+    def __init__(self, path, ttl=30 * 24 * 3600):
         self.ttl = ttl
         self.db = sqlite3.connect(path)
         self.db.execute(
@@ -228,7 +234,7 @@ class OpenData:
         """In-process memo first, then the disk cache. Returns (hit, value)."""
         if key in self.memo:
             return True, self.memo[key]
-        if self.cache:
+        if self.cache and key[0] in PERSISTED:
             hit, value = self.cache.get(json.dumps(key, default=str))
             if hit:
                 self.memo[key] = value
@@ -237,7 +243,7 @@ class OpenData:
 
     def _store(self, key, value):
         self.memo[key] = value
-        if self.cache:
+        if self.cache and key[0] in PERSISTED:
             self.cache.put(json.dumps(key, default=str), value)
         return value
 

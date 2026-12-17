@@ -38,6 +38,13 @@ ARTISTS = [
 
 
 async def main():
+    import os
+
+    if os.getenv("ALLOW_LIVE_SPOTIFY") != "1":
+        raise SystemExit(
+            "This script calls live Spotify. Spotify is rate-limited and generation is "
+            "Spotify-free now; set ALLOW_LIVE_SPOTIFY=1 only deliberately."
+        )
     ap = argparse.ArgumentParser()
     ap.add_argument("--artists", default="")
     ap.add_argument("--per-artist", type=int, default=5)

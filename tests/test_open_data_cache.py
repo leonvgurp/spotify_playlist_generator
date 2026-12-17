@@ -11,50 +11,32 @@ def make(handler, cache):
     return OpenData(client, cache=cache), client
 
 
-def test_disk_cache_serves_a_new_process_without_network_and_caches_misses(tmp_path):
+def test_only_musicbrainz_is_cached_on_disk_and_misses_are_cached(tmp_path):
     calls = []
 
     def handler(request):
-        calls.append(request.url.path)
-        if "acr-lookup" in request.url.path:
-            return httpx.Response(
-                200,
-                json=[
-                    {
-                        "index": 0,
-                        "artist_mbids": ["A"],
-                        "artist_credit_name": "X",
-                        "recording_mbid": "R",
-                    }
-                ],
-            )
-        if "spotify-id-from-mbid" in request.url.path:
-            return httpx.Response(200, json=[])  # a miss
-        return httpx.Response(200, json=[{"artist_mbid": "N", "name": "n", "score": 5}])
+        calls.append(request.url.host)
+        if "labs" in request.url.host:
+            return httpx.Response(200, json=[{"artist_mbid": "N", "name": "n", "score": 5}])
+        if request.url.params.get("query", "").startswith("artist:"):
+            return httpx.Response(200, json={"artists": []})  # a miss
+        return httpx.Response(200, json={"name": "Seed"})
 
     path = tmp_path / "cache.sqlite3"
 
-    async def first():
+    async def run():
         data, client = make(handler, DiskCache(path))
+        data.mb_limiter.interval = 0
         await data.labs_get("similar-artists", artist_mbids="S", algorithm="a")
-        await data.acr_lookup([("X", "song")])
-        assert await data.spotify_ids(["R"]) == [[]]
+        await data.mb("artist/S", inc="tags")
+        await data.mb("artist", query='artist:"Nobody"')
         await client.aclose()
 
-    asyncio.run(first())
-    assert len(calls) == 3
-
-    async def second():  # a brand-new OpenData: empty memo, same disk cache
-        data, client = make(handler, DiskCache(path))
-        assert (await data.labs_get("similar-artists", artist_mbids="S", algorithm="a"))[0][
-            "artist_mbid"
-        ] == "N"
-        assert (await data.acr_lookup([("X", "song")]))[0]["recording_mbid"] == "R"
-        assert await data.spotify_ids(["R"]) == [[]]  # the miss is cached, not re-asked
-        await client.aclose()
-
-    asyncio.run(second())
-    assert len(calls) == 3  # no new network calls
+    asyncio.run(run())
+    assert sorted(calls) == ["labs.api.listenbrainz.org", "musicbrainz.org", "musicbrainz.org"]
+    calls.clear()
+    asyncio.run(run())  # new process: MB (incl. the miss) from disk, labs asked again
+    assert calls == ["labs.api.listenbrainz.org"]
     assert oct((path.stat().st_mode) & 0o777) == "0o600"
 
 

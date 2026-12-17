@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hashlib
+import logging
 import re
 import secrets
 import time
@@ -12,15 +13,55 @@ import httpx
 from .matching import normalized
 from .models import Artist, Track
 
+logger = logging.getLogger(__name__)
+MAX_429_RETRIES = 4
+
 
 class ProviderError(Exception):
     pass
 
 
 class ProviderRateLimited(ProviderError):
-    def __init__(self, provider, retry_after):
-        self.retry_after = retry_after
+    """A plain, short rate limit. Honour Retry-After; a few retries are reasonable."""
+
+    def __init__(self, provider, retry_after, reason=""):
+        self.provider, self.retry_after, self.reason = provider, retry_after, reason
         super().__init__(f"{provider} rate limit reached. Retry after {retry_after:g} seconds.")
+
+
+class ProviderQuotaExceeded(ProviderRateLimited):
+    """Spotify quota error (`reason: QUOTA_EXCEEDED`). Never retry; stop and tell the user."""
+
+    def __init__(self, provider, retry_after, reason="QUOTA_EXCEEDED"):
+        super().__init__(provider, retry_after, reason)
+        self.args = (
+            f"{provider} quota exceeded. It becomes available again at "
+            f"{when(time.time() + retry_after)}. Your preview is saved; use the CSV or JSON "
+            "export in the meantime.",
+        )
+
+
+def when(timestamp):
+    from datetime import datetime
+
+    return datetime.fromtimestamp(timestamp).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+
+def error_reason(body):
+    """Find a string `reason` in an error body, wherever the provider nests it."""
+    if isinstance(body, dict):
+        if isinstance(body.get("reason"), str):
+            return body["reason"]
+        for value in body.values():
+            found = error_reason(value)
+            if found:
+                return found
+    elif isinstance(body, list):
+        for value in body:
+            found = error_reason(value)
+            if found:
+                return found
+    return ""
 
 
 class ProviderHTTPError(ProviderError):
@@ -30,13 +71,18 @@ class ProviderHTTPError(ProviderError):
 
 
 async def request_json(client, method, url, *, provider, **kwargs):
-    """Retry reads only. Writes with uncertain outcomes must be reconciled first."""
-    for attempt in range(3):
+    """Retry reads only. Writes with uncertain outcomes must be reconciled first.
+
+    A 429 means the request was not processed, so it is retried on any method, honouring
+    Retry-After, up to MAX_429_RETRIES times. A quota error is never retried."""
+    transport_attempts = 0
+    for attempt in range(MAX_429_RETRIES + 1):
         try:
             response = await client.request(method, url, **kwargs)
         except httpx.RequestError:
-            if method == "GET" and attempt < 2:
-                await asyncio.sleep(0.5 * (attempt + 1))
+            if method == "GET" and transport_attempts < 2:
+                transport_attempts += 1
+                await asyncio.sleep(0.5 * transport_attempts)
                 continue
             raise ProviderError(f"{provider} could not be reached. Try again later.") from None
         if response.status_code == 429:
@@ -44,10 +90,24 @@ async def request_json(client, method, url, *, provider, **kwargs):
                 delay = float(response.headers.get("Retry-After", "2"))
             except ValueError:
                 delay = 2
-            if method == "GET" and attempt < 2 and 0 <= delay <= 5:
+            try:
+                reason = error_reason(response.json())
+            except ValueError:
+                reason = ""
+            # Logged so the next 429 is diagnosable; error bodies carry no credentials.
+            logger.warning(
+                "%s 429 reason=%r retry_after=%s body=%.500s",
+                provider,
+                reason,
+                response.headers.get("Retry-After"),
+                response.text,
+            )
+            if reason == "QUOTA_EXCEEDED":
+                raise ProviderQuotaExceeded(provider, delay, reason)
+            if attempt < MAX_429_RETRIES and 0 <= delay <= 60:
                 await asyncio.sleep(delay)
                 continue
-            raise ProviderRateLimited(provider, delay)
+            raise ProviderRateLimited(provider, delay, reason)
         if response.status_code >= 500 and method == "GET" and attempt < 2:
             await asyncio.sleep(attempt + 1)
             continue
@@ -175,12 +235,13 @@ class Spotify:
             return token["access_token"]
 
     async def call(self, method, path, **kwargs):
-        # Circuit breaker: after a 429 Spotify says when to come back (it has been ~23 hours).
-        # Keep that in the store and send nothing until then, so scripts and the app cannot
-        # extend the penalty by retrying.
-        blocked_until = self.store.get("rate_limited_until", 0)
-        if blocked_until > time.time():
-            raise ProviderRateLimited("Spotify", blocked_until - time.time())
+        # Circuit breaker: a stored block (from a 429) is honoured until it expires, so scripts
+        # and the app cannot extend a penalty by retrying.
+        block = self.store.get("spotify_block") or {}
+        remaining = block.get("until", 0) - time.time()
+        if remaining > 0:
+            cls = ProviderQuotaExceeded if block.get("kind") == "quota" else ProviderRateLimited
+            raise cls("Spotify", remaining)
         for attempt in range(2):
             token = await self.access_token(force=attempt == 1)
             try:
@@ -193,8 +254,11 @@ class Spotify:
                     **kwargs,
                 )
             except ProviderRateLimited as exc:
-                if exc.retry_after > 60:
-                    self.store.put("rate_limited_until", time.time() + exc.retry_after)
+                kind = "quota" if isinstance(exc, ProviderQuotaExceeded) else "rate"
+                self.store.put(
+                    "spotify_block",
+                    {"until": time.time() + exc.retry_after, "kind": kind, "reason": exc.reason},
+                )
                 raise
             except ProviderHTTPError as exc:
                 if exc.status != 401 or attempt:

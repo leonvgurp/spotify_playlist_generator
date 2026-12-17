@@ -306,6 +306,13 @@ def log(result, name, mode, kind, rnd, logfile):
 
 async def bench(args):
     global CACHE, CONTACT
+    import os
+
+    if os.getenv("ALLOW_LIVE_SPOTIFY") != "1":
+        raise SystemExit(
+            "This script calls live Spotify. Spotify is rate-limited and generation is "
+            "Spotify-free now; set ALLOW_LIVE_SPOTIFY=1 only deliberately."
+        )
     settings = Settings.load()
     CONTACT = args.contact or settings.open_data_contact
     if not CONTACT:

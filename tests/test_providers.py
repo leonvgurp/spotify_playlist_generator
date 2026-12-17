@@ -79,10 +79,10 @@ def test_rate_limit_outages_and_non_retrying_writes(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             with pytest.raises(ProviderError, match="rate limit"):
                 await request_json(client, "GET", "https://example.org", provider="Test")
-            assert len(calls) == 3 and sleeps == [2, 2]
+            assert len(calls) == 5 and sleeps == [2, 2, 2, 2]  # 4 retries, Retry-After honoured
             with pytest.raises(ProviderError):
                 await request_json(client, "POST", "https://example.org", provider="Test")
-            assert len(calls) == 4
+            assert len(calls) == 10  # a 429 was not processed, so any method may retry
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(lambda r: httpx.Response(503))
         ) as client:
@@ -109,7 +109,41 @@ def test_spotify_links_are_not_arbitrary_urls():
     assert spotify_reference("https://evil.example/artist/" + identifier, "artist") is None
 
 
-def test_long_spotify_rate_limit_trips_a_circuit_breaker(tmp_path):
+def test_quota_exceeded_is_never_retried_and_trips_a_persistent_breaker(tmp_path, monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from playlist_garden.config import Settings
+    from playlist_garden.providers import ProviderQuotaExceeded, Spotify
+    from playlist_garden.store import Store
+
+    hits = []
+
+    def handler(request):
+        hits.append(request.url.path)
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "83000"},
+            json={"error": {"status": 429, "message": "quota", "reason": "QUOTA_EXCEEDED"}},
+        )
+
+    async def scenario():
+        store = Store(tmp_path)
+        store.put("token", {"access_token": "t", "expires_at": 9e12, "refresh_token": "r"})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            spotify = Spotify(Settings(spotify_client_id="x"), store, client)
+            for _ in range(3):
+                with pytest.raises(ProviderQuotaExceeded, match="available again"):
+                    await spotify.call("GET", "/search")
+        assert len(hits) == 1  # no retry, and the 2nd and 3rd calls were refused locally
+        block = store.get("spotify_block")
+        assert block["kind"] == "quota" and block["reason"] == "QUOTA_EXCEEDED"
+
+    asyncio.run(scenario())
+
+
+def test_plain_rate_limit_retries_then_blocks_for_the_stated_time(tmp_path, monkeypatch):
     import asyncio
 
     import httpx
@@ -118,22 +152,24 @@ def test_long_spotify_rate_limit_trips_a_circuit_breaker(tmp_path):
     from playlist_garden.providers import ProviderRateLimited, Spotify
     from playlist_garden.store import Store
 
+    async def no_sleep(seconds):
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
     hits = []
 
     def handler(request):
-        hits.append(request.url.path)
-        return httpx.Response(429, headers={"Retry-After": "83000"})
+        hits.append(1)
+        return httpx.Response(429, headers={"Retry-After": "7"})
 
     async def scenario():
         store = Store(tmp_path)
         store.put("token", {"access_token": "t", "expires_at": 9e12, "refresh_token": "r"})
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             spotify = Spotify(Settings(spotify_client_id="x"), store, client)
-            for _ in range(3):
-                try:
-                    await spotify.call("GET", "/search")
-                except ProviderRateLimited as exc:
-                    assert exc.retry_after > 80_000
-        assert len(hits) == 1  # the 2nd and 3rd calls were refused locally
+            with pytest.raises(ProviderRateLimited):
+                await spotify.call("GET", "/search")
+        assert len(hits) == 5  # 1 + 4 retries
+        assert store.get("spotify_block")["kind"] == "rate"
 
     asyncio.run(scenario())
