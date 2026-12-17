@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -15,6 +15,9 @@ class Settings:
     open_data_contact: str = ""
     # Hard cap on Spotify searches per run (used by the later conversion step, never by generation).
     spotify_search_cap: int = 20
+    # Optional ListenBrainz user token (a full account credential). Read from .env only; never
+    # logged, stored, cached or shown. repr=False keeps it out of tracebacks and test output.
+    listenbrainz_token: str = field(default="", repr=False)
 
     @classmethod
     def load(cls):
@@ -26,4 +29,5 @@ class Settings:
             data_dir=Path(os.getenv("PLAYLIST_DATA_DIR", "data")),
             open_data_contact=os.getenv("OPEN_DATA_CONTACT", ""),
             spotify_search_cap=int(os.getenv("SPOTIFY_SEARCH_CAP", "20")),
+            listenbrainz_token=os.getenv("LISTENBRAINZ_TOKEN", "").strip(),
         )

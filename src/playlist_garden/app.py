@@ -34,6 +34,7 @@ from .models import (
     Track,
 )
 from .open_data import DiskCache, OpenData, RateLimiter
+from .popularity import ListenBrainzPopularity
 from .providers import LastFM, ProviderError, Spotify, artist_from, track_from
 from .recommendations import ShortageError, document, select
 from .resolve_inputs import resolve_artist, resolve_song
@@ -161,6 +162,8 @@ def create_app(settings=None):
             "algorithm_version": ALGORITHM_VERSION,
             "open_algorithm_version": OPEN_ALGORITHM_VERSION,
             "spotify_block": spotify_block(),
+            # Whether listen-count popularity is switched on. The token itself is never exposed.
+            "listenbrainz_popularity": bool(settings.listenbrainz_token),
         }
 
     @app.post("/api/connect")
@@ -314,8 +317,20 @@ def create_app(settings=None):
             query,
         )
 
+    def popularity():
+        """ListenBrainz listens, only when LISTENBRAINZ_TOKEN is set in .env."""
+        if not settings.listenbrainz_token:
+            return None
+        return ListenBrainzPopularity(
+            app.state.open_client,
+            settings.listenbrainz_token,
+            cache=app.state.disk_cache,
+            blocked_until=app.state.store.get("listenbrainz_block", 0),
+        )
+
     async def build_open(job_id, spec, have=None, picks=None):
         job = app.state.jobs[job_id]
+        pop = popularity()
         try:
             async with asyncio.timeout(900):
                 doc = await open_generate(
@@ -324,7 +339,10 @@ def create_app(settings=None):
                     have=have,
                     picks_cache=picks,
                     progress=lambda m: job.update(message=m),
+                    popularity=pop,
                 )
+            if pop is not None and pop.blocked_until > time.time():
+                app.state.store.put("listenbrainz_block", pop.blocked_until)  # honour Retry-After
             app.state.store.save(doc)
             job.update(status="complete", generation_id=doc["id"], message="Preview ready")
         except TimeoutError:

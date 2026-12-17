@@ -94,7 +94,7 @@ class RateLimiter:
         return delay
 
 
-PERSISTED = {"mb", "tags"}  # only MusicBrainz lookups are cached on disk
+PERSISTED = {"mb", "tags", "lbpop"}  # MusicBrainz lookups + public ListenBrainz counts
 
 
 class DiskCache:
@@ -131,6 +131,7 @@ class DiskCache:
             "canon": "labs:recording-mbid-lookup",
             "sp": "labs:spotify-id-from-mbid",
             "tags": "mb",  # batched MusicBrainz artist search
+            "lbpop": "listenbrainz:popularity",
         }.get(kind, kind)
 
     def get(self, key):

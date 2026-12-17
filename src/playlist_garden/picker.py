@@ -10,13 +10,15 @@ listening neighbours, then rating votes, then the earliest release. An artist wh
 no rating votes and no neighbour evidence is flagged `low_confidence`.
 """
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field
 
-from .matching import alternate_version, normalized, title_key
+from .matching import LIVE_ALBUM, alternate_edit, alternate_version, normalized, title_key
 from .open_data import OpenData
+from .popularity import LABEL as LB_LABEL
 from .proxies import single_candidates
 
 PROXY_LABEL = "popularity proxy: neighbour listens, then MusicBrainz single ratings, then date"
@@ -33,6 +35,7 @@ class PickRow(BaseModel):
     votes: int = 0
     first_release: str = ""
     neighbour_score: float = 0.0
+    listens: int = 0  # ListenBrainz total listens, when that source was used
     spotify_id: str | None = None
     flags: list[str] = Field(default_factory=list)
 
@@ -70,10 +73,131 @@ def neighbour_picks(walk, artist_mbid, name):
     return sorted(best.values(), key=lambda r: -r.neighbour_score)
 
 
+def tier(row):
+    """0 neighbour evidence, 1 ListenBrainz listens, 2 single ratings/date (the agreed order)."""
+    if row.source == "similar-recording":
+        return 0
+    return 1 if row.listens > 0 else 2
+
+
+def order_options(rows, listens_first):
+    """Order one artist's candidate recordings.
+
+    Without ListenBrainz: Spotify-available first, then neighbour evidence, votes, earliest date.
+    With it: neighbour evidence, then listens, then single ratings/date; within a tier,
+    Spotify-available recordings come first."""
+
+    def key(r):
+        base = (
+            r.spotify_id is None,
+            -r.neighbour_score,
+            -r.listens,
+            -r.votes,
+            r.first_release or "9999",
+            r.title,
+        )
+        if listens_first:
+            return (tier(r), *base)
+        return (r.spotify_id is None, r.source != "similar-recording", *base[1:])
+
+    return sorted(rows, key=key)
+
+
 class RecordingPicker:
-    def __init__(self, data: OpenData, funnel: Funnel, per_artist=3):
+    def __init__(
+        self, data: OpenData, funnel: Funnel, per_artist=3, popularity=None, source="musicbrainz"
+    ):
         self.data, self.funnel, self.per_artist = data, funnel, per_artist
+        self.popularity = popularity  # optional ListenBrainzPopularity
+        self.source = source  # "listenbrainz" makes listens the candidate source (experiment)
         self.cache: dict[str, list[PickRow]] = {}
+
+    def _lb_rows(self, artist, mbid, rows):
+        """ListenBrainz rows -> PickRows, excluding live/remix-looking titles and live releases."""
+        out, seen = [], set()
+        for r in rows:
+            title = r["title"]
+            if alternate_edit(title) or LIVE_ALBUM.search(r.get("release", "")):
+                self.funnel.dropped["listenbrainz:alternate_or_live"] += 1
+                continue
+            key = title_key(title)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(
+                PickRow(
+                    artist=artist,
+                    artist_mbid=mbid,
+                    title=title,
+                    recording_mbid=r["recording_mbid"],
+                    source="listenbrainz-popularity",
+                    proxy=LB_LABEL,
+                    listens=r["listens"],
+                )
+            )
+        return out[:8]
+
+    async def merge_listens(self, artist, mbid, lb_rows, existing):
+        """Add ListenBrainz recordings to an artist's options and re-order them."""
+        fresh = self._lb_rows(artist, mbid, lb_rows)
+        canon = await self.data.canonical_rows([r.recording_mbid for r in fresh]) if fresh else []
+        for r, c in zip(fresh, canon):
+            r.recording_mbid = c["canonical_recording_mbid"]
+        options = [r.model_copy(deep=True) for r in existing]
+        by_mbid = {r.recording_mbid: r for r in options}
+        by_title = {title_key(r.title): r for r in options}
+        added = []
+        for r in fresh:
+            match = by_mbid.get(r.recording_mbid) or by_title.get(title_key(r.title))
+            if match is not None:
+                match.listens = max(match.listens, r.listens)
+                if match.source == "single":  # the listens now explain this row's rank
+                    match.source, match.proxy = "listenbrainz-popularity", LB_LABEL
+                match.flags = [f for f in match.flags if not f.startswith("low_confidence")]
+            else:
+                added.append(r)
+        ids = await self.data.spotify_ids([r.recording_mbid for r in added]) if added else []
+        for r, got in zip(added, ids):
+            r.spotify_id = got[0] if got else None
+        options += added
+        options = order_options(options, listens_first=True)
+        if options and options[0].source == "single" and options[0].votes == 0:
+            options[0].flags.append("low_confidence: no popularity signal")
+        return options
+
+    async def refine(self, chosen):
+        """Re-rank picks with ListenBrainz listens, for the FINAL selected artists only."""
+        pop = self.popularity
+        if pop is None or not pop.enabled:
+            return chosen
+        artists = list(dict.fromkeys(p.artist_mbid for p, _ in chosen))
+        names = {p.artist_mbid: p.artist for p, _ in chosen}
+        results = await asyncio.gather(*(pop.top_recordings(m) for m in artists))
+        for mbid, rows in zip(artists, results):
+            if rows is None:
+                self.funnel.counts["listenbrainz_fallback_artists"] += 1
+                continue
+            self.funnel.counts["listenbrainz_artists"] += 1
+            self.cache[mbid] = await self.merge_listens(
+                names[mbid], mbid, rows, self.cache.get(mbid, [])
+            )
+        used = {p.recording_mbid for p, _ in chosen}
+        taken, out = Counter(), []
+        for pick, score in chosen:
+            options = self.cache.get(pick.artist_mbid, [])
+            k = taken[pick.artist_mbid]
+            taken[pick.artist_mbid] += 1
+            better = options[k].model_copy(deep=True) if k < len(options) else None
+            if better and better.recording_mbid != pick.recording_mbid:
+                if better.recording_mbid in used:
+                    out.append((pick, score))
+                    continue
+                used.discard(pick.recording_mbid)
+                used.add(better.recording_mbid)
+                out.append((better, score))
+            else:
+                out.append((better or pick, score))
+        return out
 
     async def prepare(self, artists, walk):
         """Fill self.cache for a chunk of [(mbid, name)] with ordered candidate recordings."""
@@ -81,6 +205,14 @@ class RecordingPicker:
         if not todo:
             return
         found = {m: neighbour_picks(walk, m, n) for m, n in todo}
+        if self.source == "listenbrainz" and self.popularity is not None:
+            rows = await asyncio.gather(*(self.popularity.top_recordings(m) for m, _ in todo))
+            for (m, n), lb in zip(todo, rows):
+                if lb is None:
+                    self.funnel.counts["listenbrainz_fallback_artists"] += 1
+                    continue
+                self.funnel.counts["listenbrainz_artists"] += 1
+                found[m] = await self.merge_listens(n, m, lb, found[m])
         want = self.per_artist + 1  # a spare in case one is dropped as a duplicate
         need_singles = [(m, n) for m, n in todo if len(found[m]) < want]
         windows = {}
@@ -143,16 +275,7 @@ class RecordingPicker:
         for m, n in todo:
             for r in found[m]:
                 r.spotify_id = spotify.get(r.recording_mbid)
-            found[m].sort(
-                key=lambda r: (
-                    r.spotify_id is None,
-                    r.source != "similar-recording",
-                    -r.neighbour_score,
-                    -r.votes,
-                    r.first_release or "9999",
-                    r.title,
-                )
-            )
+            found[m] = order_options(found[m], listens_first=any(r.listens for r in found[m]))
             if found[m] and found[m][0].source == "single" and found[m][0].votes == 0:
                 found[m][0].flags.append("low_confidence: no popularity signal")
             if not found[m]:

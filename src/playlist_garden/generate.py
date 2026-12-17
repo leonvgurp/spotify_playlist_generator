@@ -128,7 +128,10 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
         for pick, score in extra:
             pick.flags.append("second track from this artist (pool was short)")
         chosen += extra
-    funnel.notices = res.notes
+    if not offline:
+        # ListenBrainz listens (when a token is set) re-rank the FINAL selected artists only.
+        chosen = await picker.refine(chosen)
+    funnel.notices = res.notes + (picker.popularity.notes if picker.popularity else [])
     return params, locked, add, reserves, chosen
 
 
@@ -216,7 +219,13 @@ def _finish(request, walk, picker, funnel, locked, chosen, add):
 
 
 async def generate(
-    data, request: OpenRequest, have: WalkData | None = None, progress=None, picks_cache=None
+    data,
+    request: OpenRequest,
+    have: WalkData | None = None,
+    progress=None,
+    picks_cache=None,
+    popularity=None,
+    candidate_source="musicbrainz",
 ):
     """Network path (MusicBrainz + labs). `have` and `picks_cache` come from an earlier snapshot."""
     say = progress or (lambda m: None)
@@ -225,7 +234,13 @@ async def generate(
     if not any(i.mbid for i in walk.seeds.values()):
         raise ValueError("None of your artists could be found in MusicBrainz. Check the spelling.")
     funnel = Funnel()
-    picker = RecordingPicker(data, funnel, per_artist=params_for(request).per_artist)
+    picker = RecordingPicker(
+        data,
+        funnel,
+        per_artist=params_for(request).per_artist,
+        popularity=popularity,
+        source=candidate_source,
+    )
     picker.cache = {a: [PickRow(**p) for p in ps] for a, ps in (picks_cache or {}).items()}
     say("Ranking artists and choosing recordings…")
     params, locked, add, reserves, chosen = await _rank_and_pick(
