@@ -210,7 +210,7 @@ class OpenData:
                     continue
                 raise ProviderError(f"{source} could not be reached.") from None
             self.metrics.record(source, time.perf_counter() - started)
-            if response.status_code in (429, 503):
+            if response.status_code in (429, 500, 502, 503, 504):
                 self.metrics.throttled[source] += 1
                 try:
                     delay = float(response.headers.get("Retry-After", "2"))

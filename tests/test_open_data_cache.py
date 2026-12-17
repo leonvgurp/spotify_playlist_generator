@@ -77,3 +77,28 @@ def test_artist_tags_use_one_batched_search_and_are_cached_per_artist(tmp_path):
         await client.aclose()
 
     asyncio.run(scenario())
+
+
+def test_server_errors_are_retried_with_backoff(tmp_path, monkeypatch):
+    import asyncio as aio
+
+    sleeps = []
+
+    async def no_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(aio, "sleep", no_sleep)
+    state = {"n": 0}
+
+    def handler(request):
+        state["n"] += 1
+        return httpx.Response(500) if state["n"] < 3 else httpx.Response(200, json={"ok": True})
+
+    async def go():
+        data, client = make(handler, None)
+        data.mb_limiter.interval = 0
+        got = await data.mb("artist/x")
+        await client.aclose()
+        return got
+
+    assert asyncio.run(go()) == {"ok": True} and state["n"] == 3 and len(sleeps) == 2

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from .matching import LIVE_ALBUM, alternate_edit, alternate_version, normalized, title_key
 from .open_data import OpenData
 from .popularity import LABEL as LB_LABEL
+from .providers import ProviderError
 from .proxies import single_candidates
 
 PROXY_LABEL = "popularity proxy: neighbour listens, then MusicBrainz single ratings, then date"
@@ -217,7 +218,11 @@ class RecordingPicker:
         need_singles = [(m, n) for m, n in todo if len(found[m]) < want]
         windows = {}
         for m, n in need_singles:
-            windows[m] = (await single_candidates(self.data, m, want))[0]
+            try:
+                windows[m] = (await single_candidates(self.data, m, want))[0]
+            except ProviderError:  # one failing MusicBrainz lookup must not sink the whole run
+                windows[m] = []
+                self.funnel.dropped["single:musicbrainz_error"] += 1
             self.funnel.counts["artists_browsed"] += 1
         pairs = [(n, g["title"]) for m, n in need_singles for g in windows[m]]
         rows = []

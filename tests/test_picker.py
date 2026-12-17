@@ -120,3 +120,24 @@ def test_it_stops_once_the_target_is_collected_instead_of_browsing_everyone():
     # slots are processed in chunks of artists, so with all three in one chunk they are browsed
     # together, but a later chunk would not be started once the target is met.
     assert funnel.counts["artists_reached_in_ranking"] <= 3
+
+
+def test_a_failing_musicbrainz_lookup_skips_that_artist_instead_of_failing_the_run():
+    from playlist_garden.providers import ProviderError
+
+    class Flaky(FakeData):
+        async def mb(self, path, **params):
+            if params["artist"] == "A1":
+                raise ProviderError("mb returned HTTP 500.")
+            return await super().mb(path, **params)
+
+    funnel = Funnel()
+    picker = RecordingPicker(Flaky(), funnel, per_artist=3)
+    got = asyncio.run(
+        picker.collect(
+            [("A1", 0, 1.0), ("A2", 0, 0.9)], {"A1": "Alpha", "A2": "Beta"}, walk_with(), 5
+        )
+    )
+    assert [p.artist for p, _ in got] == ["Beta"]
+    assert funnel.dropped["single:musicbrainz_error"] == 1
+    assert {"artist": "Alpha", "artist_mbid": "A1"} in funnel.unpicked
