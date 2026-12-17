@@ -85,8 +85,9 @@ def show(name, mode, wall, summary, hit_rates, doc):
     mb = summary.get("mb", {})
     labs = {k: v for k, v in summary.items() if k.startswith("labs:")}
     print(
-        f"  MusicBrainz: {mb.get('calls', 0)} calls, limiter wait {mb.get('wait_s', 0)}s, "
-        f"503 backoff {mb.get('backoff_s', 0)}s ({mb.get('throttled', 0)} throttled)"
+        f"  MusicBrainz: {mb.get('calls', 0)} calls; limiter wait {mb.get('wait_s', 0)}s | "
+        f"503 backoff {mb.get('backoff_s', 0)}s ({mb.get('throttled', 0)} throttled) | "
+        f"response time {mb.get('time_s', 0)}s"
     )
     print(
         "  labs: "
@@ -136,6 +137,7 @@ async def main():
     ap.add_argument("--sets", default=",".join(SETS))
     ap.add_argument("--modes", default="within,combined,outside")
     ap.add_argument("--count", type=int, default=30)
+    ap.add_argument("--cache", default="", help="MusicBrainz cache file (default: the shared one)")
     ap.add_argument("--custom", default="", help='"Artist A; Artist B:Song 1|Song 2"')
     ap.add_argument("--name", default="custom")
     ap.add_argument(
@@ -147,7 +149,7 @@ async def main():
         sets = {args.name: seeds(*[s.strip() for s in args.custom.split(";") if s.strip()])}
         args.sets = args.name
     contact = Settings.load().open_data_contact
-    path = OUT / "eval_cache.sqlite3"
+    path = Path(args.cache) if args.cache else OUT / "eval_cache.sqlite3"
     OUT.mkdir(parents=True, exist_ok=True)
     if args.fresh_cache:
         path.unlink(missing_ok=True)
