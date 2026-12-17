@@ -88,9 +88,10 @@ def test_generate_rescore_edit_download_and_convert(client, monkeypatch):
     ).json()
     assert new["reproduced_from"] == doc["id"] and new["request"]["song_weight"] == 0.8
     assert len([r for r in new["tracks"] if not r["reserve"]]) == 6
-    assert client.post(
-        f"/api/open/generations/{doc['id']}/rescore", json={"seeds": []}
-    ).status_code in (200, 422)
+    # seeds are not a re-score setting: the field is ignored and the seeds stay as they were
+    ignored = client.post(f"/api/open/generations/{doc['id']}/rescore", json={"seeds": []})
+    assert ignored.status_code == 200
+    assert ignored.json()["request"]["seeds"] == doc["request"]["seeds"]
 
     first = next(r for r in doc["tracks"] if not r["locked"] and not r["reserve"])
     reserve = next(r for r in doc["tracks"] if r["reserve"])
@@ -133,3 +134,68 @@ def test_status_reports_an_active_spotify_block_without_secrets(client):
         and 3500 < status["spotify_block"]["seconds"] <= 3600
     )
     assert "token" not in str(status)
+
+
+def test_open_data_uses_its_own_http_client(client):
+    assert client.app.state.open_client is not client.app.state.spotify.client
+
+
+def test_edit_replace_remove_and_their_limits(client):
+    doc = make(client, mode="within", count=8, reserve_percent=50)
+    selected = [r for r in doc["tracks"] if not r["reserve"]]
+    reserves = [r for r in doc["tracks"] if r["reserve"]]
+    free = [r for r in selected if not r["locked"]]
+    assert len(reserves) >= 2 and len(free) >= 3
+
+    def edit(generation_id, **payload):
+        return client.post(f"/api/open/generations/{generation_id}/edit", json=payload)
+
+    # replace: the next reserve takes the row's place, and that reserve is consumed
+    swapped = edit(doc["id"], rank=free[0]["rank"], action="replace").json()
+    assert swapped["tracks"][free[0]["rank"] - 1]["title"] == reserves[0]["title"]
+    assert not swapped["tracks"][free[0]["rank"] - 1]["reserve"]
+    assert len([r for r in swapped["tracks"] if r["reserve"]]) == len(reserves) - 1
+
+    # remove (on the edited copy): one fewer song, a lower target count, consecutive ranks
+    removed = edit(swapped["id"], rank=free[1]["rank"], action="remove").json()
+    assert removed["request"]["count"] == swapped["request"]["count"] - 1
+    assert [r["rank"] for r in removed["tracks"]] == list(range(1, len(removed["tracks"]) + 1))
+    assert free[1]["title"] not in [r["title"] for r in removed["tracks"]]
+
+    # refused: locked rows, reserve rows, unknown actions, unknown ranks
+    for payload in (
+        {"rank": 1, "action": "remove"},
+        {"rank": reserves[-1]["rank"], "action": "remove"},
+        {"rank": free[2]["rank"], "action": "explode"},
+        {"rank": 999, "action": "remove"},
+    ):
+        assert edit(doc["id"], **payload).status_code == 422
+
+
+def test_replace_without_reserves_is_refused(client):
+    doc = make(client, mode="within", count=3, reserve_percent=0)
+    assert not [r for r in doc["tracks"] if r["reserve"]]
+    free = [r for r in doc["tracks"] if not r["locked"]]
+    refused = client.post(
+        f"/api/open/generations/{doc['id']}/edit",
+        json={"rank": free[0]["rank"], "action": "replace"},
+    )
+    assert refused.status_code == 422 and "reserves" in refused.json()["detail"]
+
+
+def test_the_last_remaining_song_cannot_be_removed(client):
+    doc = make(
+        client, mode="within", count=2, length_mode="add", include_inputs=False, reserve_percent=0
+    )
+    rows = [r for r in doc["tracks"] if not r["reserve"]]
+    assert len(rows) == 2 and not any(r["locked"] for r in rows)
+    first = client.post(
+        f"/api/open/generations/{doc['id']}/edit", json={"rank": 1, "action": "remove"}
+    )
+    assert first.status_code == 200
+    left = first.json()
+    assert len(left["tracks"]) == 1
+    last = client.post(
+        f"/api/open/generations/{left['id']}/edit", json={"rank": 1, "action": "remove"}
+    )
+    assert last.status_code == 422 and "at least one song" in last.json()["detail"]

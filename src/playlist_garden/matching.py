@@ -4,11 +4,33 @@ import unicodedata
 from .models import Track
 
 
+def _is_latin(char):
+    try:
+        return unicodedata.name(char).startswith("LATIN")
+    except ValueError:
+        return False
+
+
 def normalized(value):
+    """Case-fold, strip punctuation, and fold accents on LATIN letters only.
+
+    Combining marks are meaningful in other scripts: dakuten (ガ vs カ), the Cyrillic breve
+    (Й vs И) and Indic vowel signs change the letter or the word, so they are kept there."""
     value = unicodedata.normalize("NFKD", value.casefold())
-    return " ".join(
-        re.findall(r"[^\W_]+", "".join(c for c in value if not unicodedata.combining(c)))
+    kept, base = [], ""
+    for char in value:
+        if unicodedata.combining(char):
+            if _is_latin(base):
+                continue  # Latin accent: fold it away
+        else:
+            base = char
+        kept.append(char)
+    folded = unicodedata.normalize("NFC", "".join(kept))
+    # Letters, digits AND combining marks stay inside a word; \w alone would cut Indic vowel signs.
+    spaced = "".join(
+        c if c.isalnum() or unicodedata.category(c).startswith("M") else " " for c in folded
     )
+    return " ".join(spaced.split())
 
 
 def recording_key(track: Track):

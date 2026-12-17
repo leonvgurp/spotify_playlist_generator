@@ -58,7 +58,13 @@ def create_app(settings=None):
         app.state.mb_limiter = RateLimiter(1.05)
         app.state.disk_cache = DiskCache(settings.data_dir / "musicbrainz_cache.sqlite3")
         app.state.converter = NotAvailable()
-        async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+        # Open data (MusicBrainz, ListenBrainz) gets its own client and connection pool, so a
+        # slow or throttled open-data request never shares a pool or timeouts with Spotify.
+        async with (
+            httpx.AsyncClient(timeout=20, follow_redirects=False) as client,
+            httpx.AsyncClient(timeout=30, follow_redirects=False) as open_client,
+        ):
+            app.state.open_client = open_client
             app.state.spotify = Spotify(settings, store, client)
             app.state.lastfm = LastFM(settings, client)
             yield
@@ -120,7 +126,7 @@ def create_app(settings=None):
 
     def open_data():
         return OpenData(
-            app.state.spotify.client,
+            app.state.open_client,
             cache=app.state.disk_cache,
             contact=settings.open_data_contact,
             mb_limiter=app.state.mb_limiter,

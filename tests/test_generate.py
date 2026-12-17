@@ -159,7 +159,8 @@ def test_rescore_makes_no_network_calls_and_responds_to_settings():
     first = [(r["artist_mbid"], r["title"]) for r in doc["tracks"]]
     changed = request(mode="combined", count=12, gamma=0.1, lam=0.8, song_weight=0.2)
     again = asyncio.run(rescore(changed, doc["snapshot"]))  # data=None: any call would crash
-    assert again["status"] in {"ready", "shortage"}
+    assert again["status"] == "ready" and again["shortage"] is None
+    assert len([r for r in again["tracks"] if not r["reserve"]]) == 12
     assert [(r["artist_mbid"], r["title"]) for r in again["tracks"]] != first
     smaller = asyncio.run(rescore(request(mode="combined", count=5), doc["snapshot"]))
     assert sum(1 for r in smaller["tracks"] if not r["reserve"]) == 5
@@ -208,3 +209,12 @@ def test_own_songs_is_a_rescore_setting():
         )
     )
     assert not any(r["artist_mbid"] == "S" for r in again["tracks"] if not r["locked"])
+
+
+def test_rescore_asking_for_more_than_the_snapshot_holds_reports_a_shortage():
+    _, doc = run(request(mode="combined", count=12))
+    big = asyncio.run(rescore(request(mode="combined", count=60), doc["snapshot"]))
+    assert big["status"] == "shortage"
+    got = len([r for r in big["tracks"] if not r["reserve"] and not r["locked"]])
+    assert 0 < got < 59 and big["shortage"]["wanted"] == 59 and big["shortage"]["got"] == got
+    assert "refresh recommendations" in big["shortage"]["message"].lower()

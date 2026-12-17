@@ -160,3 +160,17 @@ def test_titles_match_across_hyphens_and_spacing():
 
     assert title_key("Hyperballad") == title_key("Hyper‐Ballad") == title_key("Hyper Ballad")
     assert title_key("Song (feat. X)") == title_key("Song")
+
+
+def test_title_key_keeps_distinctions_that_matter_in_non_latin_scripts():
+    from playlist_garden.matching import normalized, title_key
+
+    assert title_key("ガ") != title_key("カ")  # Japanese dakuten
+    assert title_key("Йод") != title_key("Иод")  # Cyrillic breve
+    assert title_key("कि") != title_key("क")  # Devanagari vowel sign
+    assert title_key("한국") == title_key("한국")  # Hangul composed == decomposed
+    assert title_key("ＡＢＣ") == title_key("ABC")  # width variants
+    assert title_key("Björk") == title_key("Bjork") == title_key("Björk")  # Latin folds
+    assert title_key("Beyoncé") == title_key("beyonce")
+    assert normalized("μ‐Ziq") == "μ ziq"  # Greek letter and Unicode hyphen
+    assert title_key("Sigur Rós") == title_key("Sigur Ros")
