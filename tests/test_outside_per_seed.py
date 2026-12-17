@@ -2,7 +2,7 @@ import dataclasses
 
 from test_scoring import params, world
 
-from playlist_garden.scoring import outside_per_seed, rank_slots, relevance_ex
+from playlist_garden.scoring import outside_per_seed, rank_slots
 
 # Two unrelated seeds. Each has direct neighbours (excluded) that lead to its own far artists.
 GRAPH = {
@@ -89,9 +89,3 @@ def test_group_cap_limits_seed_artist_share():
     assert sum(a in {"seedA", "seedB"} for a, _, _ in capped) == 2
     free = rank_slots(rel, {}, 1.0, 0.0, 3, 6)
     assert sum(a in {"seedA", "seedB"} for a, _, _ in free) == 6
-
-
-def test_relevance_ex_matches_the_method_switch():
-    walk, p = setup()
-    centroid = dataclasses.replace(p, outside_method="centroid")
-    assert relevance_ex(walk, p, 6).protected and not relevance_ex(walk, centroid, 6).protected

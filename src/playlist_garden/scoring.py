@@ -80,36 +80,6 @@ def ppr(edges, restart, alpha=0.3, iterations=50):
     return p
 
 
-def outside_scores(edges, seeds, restart_by_seed, excluded, alpha=0.3):
-    """Mode c relevance: closeness to the seed centroid minus closeness to any single seed.
-
-    Linear PageRank means the centroid walk is the mean of the per-seed walks, so the centroid
-    term alone would favour candidates near one dominant seed. Subtracting the best single-seed
-    closeness (each normalised by its own maximum) keeps "bridge" artists that are reasonably
-    close to the group but not to any one member. With one seed the two terms coincide, so the
-    subtraction is skipped and the score is plain closeness to that seed.
-    """
-    centroid_restart = defaultdict(float)
-    for seed in seeds:
-        for node, mass in restart_by_seed[seed].items():
-            centroid_restart[node] += mass / len(seeds)
-    centroid = ppr(edges, centroid_restart, alpha)
-    candidates = [n for n in centroid if n not in excluded]
-    if not candidates:
-        return {}
-    top = max(centroid[n] for n in candidates) or 1.0
-    scores = {n: centroid[n] / top for n in candidates}
-    if len(seeds) > 1:
-        best_single = defaultdict(float)
-        for seed in seeds:
-            single = ppr(edges, restart_by_seed[seed], alpha)
-            peak = max((single.get(n, 0.0) for n in candidates), default=0.0) or 1.0
-            for n in candidates:
-                best_single[n] = max(best_single[n], single.get(n, 0.0) / peak)
-        scores = {n: scores[n] - best_single[n] for n in candidates}
-    return scores
-
-
 # --- slot ranking: gamma (repeat penalty) and lambda (MMR diversity) --------------------------------
 @dataclass(frozen=True)
 class Preset:
@@ -216,7 +186,6 @@ class Params:
     seed: int = 42
     alpha: float = 0.3
     own_songs: str = "limited"
-    outside_method: str = "per_seed"
     beta: float = 0.5  # degree discount exponent: 0.5 = 1/sqrt(in-degree), 1.0 = 1/in-degree
     floor: float = 0.15  # coherence gate: tag cosine to the seed must reach this
 
@@ -234,7 +203,6 @@ def params_for(request) -> Params:
         exclude_near=preset.exclude_near,
         seed=request.seed,
         own_songs=getattr(request, "own_songs", "limited"),
-        outside_method=getattr(request, "outside_method", "per_seed"),
         beta=OUTSIDE_BETA,
         floor=OUTSIDE_FLOOR,
     )
@@ -405,7 +373,7 @@ def relevance_ex(walk, params, add=0):
     seeds = usable_seeds(walk)
     if not seeds:
         return Relevance({}, set(), [], [])
-    if params.exclude_near and params.outside_method == "per_seed":
+    if params.exclude_near:
         return outside_per_seed(walk, params, add)
     rel = relevance(walk, params)
     return Relevance(rel, set(), shortlist(rel, 60), [])
@@ -417,18 +385,8 @@ def relevance(walk, params):
     roots = {i.mbid for i in seeds}
     if not seeds:
         return {}
-    if params.exclude_near and params.outside_method == "per_seed":
-        return outside_per_seed(walk, params).rel
     if params.exclude_near:
-        excluded = roots | direct_neighbours(walk)
-        restarts = {i.mbid: restart_distribution(walk, i, params) for i in seeds}
-        raw = outside_scores(
-            walk.neighbours, [i.mbid for i in seeds], restarts, excluded, params.alpha
-        )
-        if not raw:
-            return {}
-        low, high = min(raw.values()), max(raw.values())
-        return {k: (v - low) / (high - low) if high > low else 1.0 for k, v in raw.items()}
+        return outside_per_seed(walk, params).rel
     total = defaultdict(float)
     for info in seeds:  # every profile weighs the same: w_a = 1
         for c, v in seed_vector(walk, info, params).items():

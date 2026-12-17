@@ -34,11 +34,9 @@ SETS = {
     "mixed": ["Taylor Swift", "Nirvana", "Portishead", "Blur"],
     "sparse": ["Watter", "Anthroprophh", "Rope Sect", "caroline", "Dele Sosimi"],
 }
-VARIANTS = [
-    ("centroid", "centroid", 0.5),
-    ("per-seed sqrt", "per_seed", 0.5),
-    ("per-seed 1/x", "per_seed", 1.0),
-]
+# The centroid strategy was measured against these and removed (it lost on every set). Its
+# results are in the commit history and the report; only the discount variants remain.
+VARIANTS = [("per-seed sqrt", "per_seed", 0.5), ("per-seed 1/x", "per_seed", 1.0)]
 
 
 def best_seed_cos(walk, artist):
@@ -66,7 +64,7 @@ async def artist_level(data, name, seeds, floor, n=30):
     rows = {}
     for label, method, beta in VARIANTS:
         scoring.OUTSIDE_BETA, scoring.OUTSIDE_FLOOR = beta, floor
-        req = OpenRequest(seeds=seeds, mode="outside", outside_method=method, count=n)
+        req = OpenRequest(seeds=seeds, mode="outside", count=n)
         params = params_for(req)
         res = relevance_ex(walk, params, n)
         await BeamWalk(data).fetch_tags(res.shortlist + shortlist(res.rel, 60), walk)
@@ -102,7 +100,7 @@ async def song_level(data, name, seeds, floor, count):
     print(f"\n=== {name}: final songs (count {count})")
     for label, method, beta in VARIANTS:
         scoring.OUTSIDE_BETA, scoring.OUTSIDE_FLOOR = beta, floor
-        req = OpenRequest(seeds=seeds, mode="outside", outside_method=method, count=count)
+        req = OpenRequest(seeds=seeds, mode="outside", count=count)
         started = time.perf_counter()
         doc = await generate(data, req)
         walk_artists = [
@@ -111,10 +109,15 @@ async def song_level(data, name, seeds, floor, count):
         from playlist_garden.walk import WalkData
 
         walk = WalkData.model_validate(doc["snapshot"]["walk"])
+        await BeamWalk(data).fetch_tags(walk_artists, walk)  # judge every pick, not just some
         above, known, unknown = coherence(walk, walk_artists, floor)
+        gaps = doc["snapshot"]["funnel"]["no_confident_picks"]
+        picked = [r for r in doc["tracks"] if not r["reserve"] and not r["locked"]]
+        low = sum(any("low_confidence" in f for f in r["flags"]) for r in picked)
         print(
-            f"  [{label}] {time.perf_counter() - started:.0f}s; picks coherent {above}/{known} "
-            f"(+{unknown} untagged); notices {doc['snapshot']['notices']}"
+            f"  [{label}] {time.perf_counter() - started:.0f}s; {len(picked)} picks, coherent "
+            f"{above}/{known} (+{unknown} untagged); LOW-CONF {low}; artists with no confident "
+            f"picks {len(gaps)}; notices {len(doc['snapshot']['notices'])}"
         )
         for r in doc["tracks"]:
             if not r["reserve"]:

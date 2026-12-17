@@ -103,8 +103,6 @@ class OpenRequest(BaseModel):
     # How many non-input songs by the seed artists themselves (modes a and b): none, about a third
     # of the selected slots (default), or no cap.
     own_songs: Literal["off", "limited", "all"] = "limited"
-    # Mode c: look around each seed separately and merge, or one blended centroid (comparison).
-    outside_method: Literal["per_seed", "centroid"] = "per_seed"
     ordering: Literal["score", "artist", "random"] = "score"
     seed: int = Field(default=42, ge=-(2**63), le=2**63 - 1)
     title: str = Field(default="Discovery playlist", max_length=100)

@@ -3,7 +3,6 @@ import pytest
 from playlist_garden.scoring import (
     MODES,
     cosine,
-    outside_scores,
     ppr,
     rank_slots,
     rrf,
@@ -31,20 +30,6 @@ def test_ppr_is_a_distribution_and_scale_free():
     scaled = {k: [(n, w * 1000) for n, w in v] for k, v in EDGES.items()}
     q = ppr(scaled, restart("S1"))
     assert all(q[k] == pytest.approx(p[k]) for k in p)  # raw score scale does not matter
-
-
-def test_outside_excludes_near_artists_and_prefers_bridges_between_seeds():
-    excluded = {"S1", "S2", "N1", "N2", "X1"}
-    scores = outside_scores(
-        EDGES, ["S1", "S2"], {"S1": restart("S1"), "S2": restart("S2")}, excluded
-    )
-    assert set(scores) == {"B", "Y1"}
-    assert scores["B"] > scores["Y1"]  # B is reached from both seeds; Y1 only from S1
-
-
-def test_single_seed_uses_plain_closeness():
-    scores = outside_scores(EDGES, ["S1"], {"S1": restart("S1")}, {"S1", "N1", "X1"})
-    assert scores["B"] > 0 and scores["Y1"] > 0 and max(scores.values()) == pytest.approx(1.0)
 
 
 def test_rrf_and_scale_free_ignore_magnitude():
