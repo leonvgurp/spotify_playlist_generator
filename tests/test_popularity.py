@@ -334,3 +334,24 @@ def test_end_to_end_outputs_never_contain_the_token(tmp_path, monkeypatch):
         ]
     outputs += [p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()]  # databases, caches
     assert not any(contains(o, FAKE) for o in outputs)
+
+
+def test_merging_many_artists_uses_one_batched_lookup_per_kind():
+    class Counting(FakeData):
+        def __init__(self):
+            super().__init__()
+            self.spotify_calls = 0
+
+        async def spotify_ids(self, mbids):
+            self.spotify_calls += 1
+            return await super().spotify_ids(mbids)
+
+    data = Counting()
+    picker = RecordingPicker(data, Funnel(), popularity=pop_for(ok))
+    items = [
+        (f"Band {i}", f"A{i}", [lb(f"Song {i}-{j}", 100 - j) for j in range(4)], [])
+        for i in range(10)
+    ]
+    merged = run(picker.merge_many(items))
+    assert len(merged) == 10 and all(len(v) == 4 for v in merged.values())
+    assert data.canon_calls == 1 and data.spotify_calls == 1  # 40 recordings, one call each

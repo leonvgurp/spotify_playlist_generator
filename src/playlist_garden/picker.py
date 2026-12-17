@@ -167,33 +167,49 @@ class RecordingPicker:
             )
         return out[:8]
 
-    async def merge_listens(self, artist, mbid, lb_rows, existing):
-        """Add ListenBrainz recordings to an artist's options and re-order them."""
-        fresh = self._lb_rows(artist, mbid, lb_rows)
-        canon = await self.data.canonical_rows([r.recording_mbid for r in fresh]) if fresh else []
-        for r, c in zip(fresh, canon):
+    async def merge_many(self, items):
+        """Add ListenBrainz recordings to several artists' options at once.
+
+        items: [(artist name, artist mbid, ListenBrainz rows, existing options)].
+        One batched labs canonical lookup and one batched Spotify-availability lookup cover the
+        whole chunk, instead of one pair of calls per artist."""
+        fresh = {m: self._lb_rows(n, m, rows) for n, m, rows, _ in items}
+        flat = [r for rows in fresh.values() for r in rows]
+        canon = []
+        for i in range(0, len(flat), 100):
+            canon += await self.data.canonical_rows([r.recording_mbid for r in flat[i : i + 100]])
+        for r, c in zip(flat, canon):
             r.recording_mbid = c["canonical_recording_mbid"]
-        options = [r.model_copy(deep=True) for r in existing]
-        by_mbid = {r.recording_mbid: r for r in options}
-        by_title = {title_key(r.title): r for r in options}
-        added = []
-        for r in fresh:
-            match = by_mbid.get(r.recording_mbid) or by_title.get(title_key(r.title))
-            if match is not None:
-                match.listens = max(match.listens, r.listens)
-                if match.source == "single":  # the listens now explain this row's rank
-                    match.source, match.proxy = "listenbrainz-popularity", LB_LABEL
-                match.flags = [f for f in match.flags if not f.startswith("low_confidence")]
-            else:
-                added.append(r)
-        ids = await self.data.spotify_ids([r.recording_mbid for r in added]) if added else []
+        merged, added = {}, []
+        for _, m, _, existing in items:
+            options = [r.model_copy(deep=True) for r in existing]
+            by_mbid = {r.recording_mbid: r for r in options}
+            by_title = {title_key(r.title): r for r in options}
+            for r in fresh[m]:
+                match = by_mbid.get(r.recording_mbid) or by_title.get(title_key(r.title))
+                if match is not None:
+                    match.listens = max(match.listens, r.listens)
+                    if match.source == "single":  # the listens now explain this row's rank
+                        match.source, match.proxy = "listenbrainz-popularity", LB_LABEL
+                    match.flags = [f for f in match.flags if not f.startswith("low_confidence")]
+                else:
+                    options.append(r)
+                    added.append(r)
+            merged[m] = options
+        ids = []
+        for i in range(0, len(added), 100):
+            ids += await self.data.spotify_ids([r.recording_mbid for r in added[i : i + 100]])
         for r, got in zip(added, ids):
             r.spotify_id = got[0] if got else None
-        options += added
-        options = order_options(options, listens_first=True)
-        if options and options[0].source == "single" and options[0].votes == 0:
-            options[0].flags.append("low_confidence: no popularity signal")
-        return options
+        for m, options in merged.items():
+            options = order_options(options, listens_first=True)
+            if options and options[0].source == "single" and options[0].votes == 0:
+                options[0].flags.append("low_confidence: no popularity signal")
+            merged[m] = options
+        return merged
+
+    async def merge_listens(self, artist, mbid, lb_rows, existing):
+        return (await self.merge_many([(artist, mbid, lb_rows, existing)]))[mbid]
 
     async def refine(self, chosen):
         """Re-rank picks with ListenBrainz listens, for the FINAL selected artists only."""
@@ -203,14 +219,15 @@ class RecordingPicker:
         artists = list(dict.fromkeys(p.artist_mbid for p, _ in chosen))
         names = {p.artist_mbid: p.artist for p, _ in chosen}
         results = await asyncio.gather(*(pop.top_recordings(m) for m in artists))
+        items = []
         for mbid, rows in zip(artists, results):
             if rows is None:
                 self.funnel.counts["listenbrainz_fallback_artists"] += 1
                 continue
             self.funnel.counts["listenbrainz_artists"] += 1
-            self.cache[mbid] = await self.merge_listens(
-                names[mbid], mbid, rows, self.cache.get(mbid, [])
-            )
+            items.append((names[mbid], mbid, rows, self.cache.get(mbid, [])))
+        if items:
+            self.cache.update(await self.merge_many(items))
         used = {p.recording_mbid for p, _ in chosen}
         taken, out = Counter(), []
         for pick, score in chosen:
@@ -320,12 +337,15 @@ class RecordingPicker:
         found = {m: neighbour_picks(walk, m, n) for m, n in todo}
         if self.source == "listenbrainz" and self.popularity is not None:
             rows = await asyncio.gather(*(self.popularity.top_recordings(m) for m, _ in todo))
+            items = []
             for (m, n), lb in zip(todo, rows):
                 if lb is None:
                     self.funnel.counts["listenbrainz_fallback_artists"] += 1
                     continue
                 self.funnel.counts["listenbrainz_artists"] += 1
-                found[m] = await self.merge_listens(n, m, lb, found[m])
+                items.append((n, m, lb, found[m]))
+            if items:
+                found.update(await self.merge_many(items))
         want = self.per_artist + 1  # a spare in case one is dropped as a duplicate
         need_singles = [(m, n) for m, n in todo if len(found[m]) < want]
         windows = {}
