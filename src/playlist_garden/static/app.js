@@ -1,7 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]').content;
-let bands = [],
+let seeds = [], // {name, mbid, spotify_id, songs: [{title, mbid, spotify_id, found}]}
   current = null,
   busy = false;
 const node = (tag, text, cls) => {
@@ -39,38 +39,70 @@ function run(fn) {
     }
   };
 }
-function requestSpec() {
+
+const PRESETS = {
+  within: { gamma: 1.0, lam: 0.0, help: "Seeds plus their closest neighbours. Familiar, with several songs per artist." },
+  combined: { gamma: 0.6, lam: 0.3, help: "One to two hops out. A mix of familiar and new, repeats discouraged." },
+  outside: { gamma: 0.0, lam: 0.6, help: "Skips your artists and their direct neighbours. One song per artist, varied." },
+};
+function controls() {
+  const preset = PRESETS[$("mode").value];
+  $("mode-help").textContent = preset.help;
+  $("mix-controls").hidden = !$("custom-mix").checked;
+  $("mix-help").textContent = $("custom-mix").checked
+    ? "Your own values are used instead of the mode's preset."
+    : `Using the mode's preset (repeat ×${preset.gamma.toFixed(2)}, variety ${preset.lam.toFixed(2)}).`;
+  if (!$("custom-mix").checked) {
+    $("gamma").value = Math.round(preset.gamma * 100);
+    $("lam").value = Math.round(preset.lam * 100);
+  }
+  $("gamma-label").textContent = `×${($("gamma").value / 100).toFixed(2)}`;
+  $("lam-label").textContent = ($("lam").value / 100).toFixed(2);
+  $("song-weight-label").textContent = `${$("song-weight").value}%`;
+  $("length-help").textContent =
+    $("length-mode").value === "total"
+      ? "Your locked input songs count toward this total."
+      : "This many new songs are added after your locked inputs.";
+  $("include-help").textContent = $("include").checked
+    ? "Your selected songs stay locked in the list."
+    : "Input songs guide the search but get no guaranteed place.";
+}
+for (const id of ["mode", "custom-mix", "gamma", "lam", "song-weight", "length-mode", "include"])
+  $(id).addEventListener("input", controls);
+
+function settings() {
   if (!$("settings-form").reportValidity())
     throw new Error("Check your playlist settings.");
-  if (!bands.length) throw new Error("Add at least one band.");
   return {
-    bands,
     title: $("title").value.trim(),
+    mode: $("mode").value,
     count: Number($("count").value),
-    seed: Number($("seed").value),
+    length_mode: $("length-mode").value,
+    song_weight: Number($("song-weight").value) / 100,
+    gamma: $("custom-mix").checked ? Number($("gamma").value) / 100 : null,
+    lam: $("custom-mix").checked ? Number($("lam").value) / 100 : null,
+    reserve_percent: Number($("reserve").value),
     include_inputs: $("include").checked,
-    discovery_mode: $("discovery").value,
-    discovery_percent: Number($("percent").value),
     ordering: $("ordering").value,
+    seed: Number($("seed").value),
   };
 }
-function controls() {
-  $("mix-controls").hidden = $("discovery").value === "relevance";
-  $("percent-label").textContent = $("percent").value + "%";
-  $("include-help").textContent = $("include").checked
-    ? "Your selected songs get a guaranteed place."
-    : "Input songs guide discovery, with no guaranteed places.";
-  $("mix-help").textContent = $("include").checked
-    ? "Applies to songs added after your mandatory inputs."
-    : "Applies to the entire generated playlist.";
+function requestSpec() {
+  if (!seeds.length) throw new Error("Add at least one artist.");
+  return {
+    ...settings(),
+    seeds: seeds.map((s) => ({
+      name: s.name,
+      mbid: s.mbid || null,
+      spotify_id: s.spotify_id || null,
+      songs: s.songs.map((t) => ({ title: t.title, mbid: t.mbid || null, spotify_id: t.spotify_id || null })),
+    })),
+  };
 }
-for (const id of ["discovery", "percent", "include"])
-  $(id).addEventListener("input", controls);
+
 async function updateStatus() {
   const s = await api("/api/status");
-  $("connect").textContent = s.connected
-    ? "Disconnect Spotify"
-    : "Connect Spotify";
+  $("connect").textContent = s.connected ? "Disconnect Spotify" : "Connect Spotify";
   $("connect").onclick = run(async () => {
     if (s.connected) {
       await api("/api/disconnect", {});
@@ -80,260 +112,251 @@ async function updateStatus() {
       location.assign(r.url);
     }
   });
-  const missing = [];
-  if (!s.spotify_configured) missing.push("SPOTIFY_CLIENT_ID");
-  if (!s.lastfm_configured) missing.push("LASTFM_API_KEY");
-  $("setup").hidden = !missing.length;
-  $("setup").textContent = missing.length
-    ? `One-time setup: add ${missing.join(" and ")} to the .env file, then restart the app. See README.md for the exact steps. Your playlists will stay local until you save to Spotify.`
-    : "";
+  const notes = [];
+  if (s.spotify_block)
+    notes.push(
+      `Spotify is unavailable until ${new Date(s.spotify_block.until * 1000).toLocaleString()}. Generating playlists does not need it; converting to Spotify will.`,
+    );
+  $("setup").hidden = !notes.length;
+  $("setup").textContent = notes.join(" ");
 }
-function autocomplete(input, results, kind, band, onSelect) {
-  let timer,
-    sequence = 0;
-  input.addEventListener("input", () => {
-    clearTimeout(timer);
-    const turn = ++sequence;
-    results.replaceChildren();
-    const q = input.value.trim();
-    if (q.length < 2) return;
-    timer = setTimeout(async () => {
-      results.textContent = "Searching…";
-      try {
-        const params = new URLSearchParams({ q, kind });
-        if (band) {
-          params.set("artist_id", band.artist.id);
-          params.set("artist_name", band.artist.name);
-        }
-        const matches = await api("/api/search?" + params);
-        if (turn !== sequence) return;
-        results.replaceChildren();
-        if (!matches.length)
-          results.textContent =
-            "No matches. Try another spelling or a Spotify link.";
-        for (const item of matches) {
-          const button = node("button", item.name, "result");
-          button.type = "button";
-          if (kind === "track")
-            button.append(
-              node(
-                "small",
-                `${item.artists.map((a) => a.name).join(", ")} · ${item.album}`,
-              ),
-            );
-          else button.append(node("small", `Spotify artist · ${item.id}`));
-          button.onclick = run(async () => {
-            onSelect(item);
-            input.value = "";
-            results.replaceChildren();
-            ++sequence;
-          });
-          results.append(button);
-        }
-      } catch (e) {
-        if (turn === sequence) results.textContent = e.message;
-      }
-    }, 350);
-  });
+
+// ---- seeds: lookup with an ambiguity picker --------------------------------------------------
+function addSeed(choice) {
+  if (seeds.length >= 10) throw new Error("You can add up to 10 artists.");
+  if (seeds.some((s) => s.mbid === choice.mbid)) throw new Error("This artist is already included.");
+  seeds.push({ name: choice.name, mbid: choice.mbid, spotify_id: choice.spotify_id || null, songs: [] });
+  $("artist-search").value = "";
+  $("artist-results").replaceChildren();
+  renderSeeds();
 }
-autocomplete(
-  $("artist-search"),
-  $("artist-results"),
-  "artist",
-  null,
-  (artist) => {
-    if (bands.length >= 10) throw new Error("You can add up to 10 bands.");
-    if (bands.some((b) => b.artist.id === artist.id))
-      throw new Error("This band is already included.");
-    bands.push({ artist, tracks: [] });
-    renderBands();
-  },
-);
-function renderBands() {
+async function lookup() {
+  const q = $("artist-search").value.trim();
+  if (q.length < 2) return;
+  $("artist-results").textContent = "Searching MusicBrainz…";
+  const r = await api("/api/open/resolve", { query: q });
+  $("artist-results").replaceChildren();
+  if (!r.choices.length) {
+    $("artist-results").textContent = r.note || "No match. Try another spelling or a link.";
+    return;
+  }
+  if (!r.ambiguous) return addSeed(r.choices[0]);
+  $("artist-results").append(node("p", "Several artists match. Choose the one you mean:", "hint"));
+  for (const c of r.choices) {
+    const button = node("button", c.name, "result");
+    button.type = "button";
+    button.append(
+      node("small", [c.disambiguation, c.type, c.country].filter(Boolean).join(" · ") || "no description"),
+    );
+    button.onclick = run(async () => addSeed(c));
+    $("artist-results").append(button);
+  }
+}
+$("artist-go").onclick = run(lookup);
+$("artist-search").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    run(lookup)();
+  }
+});
+function renderSeeds() {
   $("bands").replaceChildren();
-  $("seed-empty").hidden = bands.length > 0;
-  $("band-count").textContent = `${bands.length} / 10 bands`;
-  bands.forEach((band, i) => {
+  $("seed-empty").hidden = seeds.length > 0;
+  $("band-count").textContent = `${seeds.length} / 10 artists`;
+  seeds.forEach((seed, i) => {
     const block = node("div", undefined, "band"),
       head = node("div", undefined, "band-header");
-    head.append(
-      node("span", String(i + 1).padStart(2, "0"), "band-index"),
-      node("h3", band.artist.name),
-    );
+    head.append(node("span", String(i + 1).padStart(2, "0"), "band-index"), node("h3", seed.name));
     const remove = node("button", "Remove", "quiet");
     remove.onclick = () => {
-      bands.splice(i, 1);
-      renderBands();
+      seeds.splice(i, 1);
+      renderSeeds();
     };
     head.append(remove);
     block.append(head);
-    for (const track of band.tracks) {
+    for (const song of seed.songs) {
       const line = node("div", undefined, "seed-song");
-      line.append(node("span", `♫  ${track.name}`));
+      line.append(node("span", `♫  ${song.title}${song.found ? "" : "  (not found in MusicBrainz: kept, but ignored for similarity)"}`));
       const del = node("button", "×", "quiet");
-      del.setAttribute("aria-label", `Remove ${track.name}`);
+      del.setAttribute("aria-label", `Remove ${song.title}`);
       del.onclick = () => {
-        band.tracks = band.tracks.filter((t) => t.id !== track.id);
-        renderBands();
+        seed.songs = seed.songs.filter((t) => t !== song);
+        renderSeeds();
       };
       line.append(del);
       block.append(line);
     }
-    if (band.tracks.length < 10) {
+    if (seed.songs.length < 10) {
       const id = `song-${i}`,
-        label = node("label", `Add a song · ${band.tracks.length}/10`);
+        label = node("label", `Add a song · ${seed.songs.length}/10`);
       label.htmlFor = id;
       const input = node("input");
       input.id = id;
       input.type = "search";
-      input.placeholder = "Song name or Spotify track link";
+      input.placeholder = "Song name or Spotify track link, then Enter";
       input.autocomplete = "off";
-      const results = node("div", undefined, "results");
-      results.setAttribute("aria-live", "polite");
-      autocomplete(input, results, "track", band, (track) => {
-        if (band.tracks.some((t) => t.id === track.id))
-          throw new Error("This song is already included.");
-        band.tracks.push(track);
-        renderBands();
+      input.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        run(async () => {
+          const q = input.value.trim();
+          if (!q) return;
+          const r = await api("/api/open/resolve-song", {
+            query: q,
+            artist_name: seed.name,
+            artist_mbid: seed.mbid,
+          });
+          if (seed.songs.some((t) => t.title.toLowerCase() === r.title.toLowerCase()))
+            throw new Error("This song is already included.");
+          seed.songs.push(r);
+          renderSeeds();
+        })();
       });
-      block.append(label, input, results);
+      block.append(label, input);
     }
     $("bands").append(block);
   });
 }
 function fillSettings(spec) {
-  bands = structuredClone(spec.bands);
-  renderBands();
-  for (const key of ["title", "count", "seed", "ordering"])
-    $(key).value = spec[key];
+  seeds = spec.seeds.map((s) => ({
+    name: s.name,
+    mbid: s.mbid,
+    spotify_id: s.spotify_id,
+    songs: s.songs.map((t) => ({ ...t, found: true })),
+  }));
+  renderSeeds();
+  $("title").value = spec.title;
+  $("mode").value = spec.mode;
+  $("count").value = spec.count;
+  $("length-mode").value = spec.length_mode;
+  $("song-weight").value = Math.round(spec.song_weight * 100);
+  $("custom-mix").checked = spec.gamma !== null || spec.lam !== null;
+  if (spec.gamma !== null) $("gamma").value = Math.round(spec.gamma * 100);
+  if (spec.lam !== null) $("lam").value = Math.round(spec.lam * 100);
+  $("reserve").value = spec.reserve_percent;
   $("include").checked = spec.include_inputs;
-  $("discovery").value = spec.discovery_mode;
-  $("percent").value = spec.discovery_percent;
+  $("ordering").value = spec.ordering;
+  $("seed").value = spec.seed;
   controls();
+}
+
+// ---- preview ------------------------------------------------------------------------------------
+function rowFor(row, doc, frozen) {
+  const tr = node("tr", undefined, row.reserve ? "reserve" : ""),
+    title = node("td"),
+    name = node("span", row.title, "track-name");
+  title.append(name);
+  if (row.locked) title.append(node("span", "INPUT · LOCKED", "input-badge"));
+  if (row.reserve) title.append(node("span", "RESERVE", "input-badge"));
+  title.append(node("div", row.artist, "track-artist"));
+  const source = node("td", undefined, "explanation");
+  source.append(node("div", row.source));
+  if (row.proxy) source.append(node("small", row.proxy));
+  for (const flag of row.flags) source.append(node("div", `⚠ ${flag}`, "hint"));
+  const spotify = node("td", row.spotify_id ? "✓ " + row.spotify_id : "–", "explanation");
+  const actions = node("td", undefined, "actions");
+  if (!row.locked && !row.reserve && !frozen)
+    for (const action of ["replace", "remove"]) {
+      const button = node("button", action === "replace" ? "Use a reserve" : "Remove", "quiet");
+      button.onclick = run(async () => {
+        button.disabled = true;
+        try {
+          renderPreview(await api(`/api/open/generations/${current.id}/edit`, { rank: row.rank, action }));
+          await history();
+        } finally {
+          button.disabled = false;
+        }
+      });
+      actions.append(button);
+    }
+  tr.append(node("td", String(row.rank)), title, source, spotify, actions);
+  return tr;
+}
+function renderPreview(doc) {
+  if (doc.algorithm_version !== "open-data-v1")
+    throw new Error(
+      "This generation was made with the earlier Last.fm/Spotify algorithm and can't be opened here. Create a new one.",
+    );
+  current = doc;
+  $("preview").hidden = false;
+  const snap = doc.snapshot,
+    selected = doc.tracks.filter((r) => !r.reserve),
+    reserves = doc.tracks.filter((r) => r.reserve);
+  $("preview-title").textContent = doc.request.title || "Untitled playlist";
+  $("preview-meta").textContent =
+    `Seed ${doc.request.seed} · ${doc.request.mode} · data from ${new Date(snap.walk.captured_at).toLocaleString()}${doc.edited ? " · manually edited" : ""}`;
+  $("preview-count").textContent = `${selected.length} songs + ${reserves.length} reserves`;
+  $("warnings").textContent = `Recording popularity is a proxy (${snap.proxy}). ${snap.warnings.join(" ")}`;
+  $("shortage").hidden = !doc.shortage;
+  $("shortage").textContent = doc.shortage?.message || "";
+  $("csv").href = `/api/generations/${doc.id}/download/csv`;
+  $("json").href = `/api/generations/${doc.id}/download/json`;
+  const notes = [];
+  for (const s of Object.values(snap.walk.seeds)) {
+    if (!s.mbid) notes.push(`${s.name}: not found in MusicBrainz, so it adds no similarity.`);
+    else if (s.fallback === "tags")
+      notes.push(`${s.name}: no similarity data, so tag matches stand in for it.`);
+  }
+  const unpicked = snap.funnel.no_confident_picks || [];
+  if (unpicked.length)
+    notes.push(`No confident picks for: ${unpicked.map((u) => u.artist).join(", ")}.`);
+  $("notes").replaceChildren(...notes.map((n) => node("p", n, "notice")));
+  const c = snap.funnel.counts;
+  $("funnel").textContent =
+    `Reached ${c.artists_reached ?? 0} artists → scored ${c.artists_scored ?? 0} → ` +
+    `considered ${c.recordings_considered ?? 0} recordings → ${selected.length} selected + ${reserves.length} reserves.` +
+    ` Dropped: ${Object.entries(snap.funnel.dropped).map(([k, v]) => `${k} ×${v}`).join(", ") || "nothing"}.`;
+  $("tracks").replaceChildren();
+  for (const row of selected) $("tracks").append(rowFor(row, doc, false));
+  if (reserves.length) {
+    const head = node("tr"),
+      cell = node("td", "Reserves: used when a song is removed or can't be converted", "muted");
+    cell.colSpan = 5;
+    head.append(cell);
+    $("tracks").append(head);
+    for (const row of reserves) $("tracks").append(rowFor(row, doc, true));
+  }
+  $("export-result").replaceChildren();
 }
 async function loadGeneration(id) {
   const doc = await api(`/api/generations/${id}`);
-  fillSettings(doc.request);
   renderPreview(doc);
-}
-function renderPreview(doc) {
-  current = doc;
-  $("preview").hidden = false;
-  $("count").value = doc.request.count;
-  $("preview-title").textContent = doc.request.title || "Untitled playlist";
-  $("preview-meta").textContent =
-    `Seed ${doc.request.seed} · Saved data from ${new Date(doc.snapshot.captured_at).toLocaleString()}${doc.edited ? " · Manually edited" : ""}`;
-  $("preview-count").textContent = `${doc.tracks.length} songs`;
-  $("warnings").textContent = doc.snapshot.warnings.join(" ");
-  $("shortage").hidden = !doc.shortage;
-  $("shortage").textContent = doc.shortage?.message || "";
-  $("save").disabled = doc.status !== "ready";
-  $("csv").href = `/api/generations/${doc.id}/download/csv`;
-  $("json").href = `/api/generations/${doc.id}/download/json`;
-  $("tracks").replaceChildren();
-  const frozen = doc.export.status && doc.export.status !== "not_created";
-  doc.tracks.forEach((row, i) => {
-    const tr = node("tr"),
-      title = node("td"),
-      song = node("a", row.track.name, "track-name");
-    song.href = `https://open.spotify.com/track/${row.track.id}`;
-    song.target = "_blank";
-    song.rel = "noreferrer";
-    title.append(song);
-    if (row.input)
-      title.append(
-        node("span", row.locked ? "INPUT · LOCKED" : "INPUT", "input-badge"),
-      );
-    title.append(
-      node(
-        "div",
-        row.track.artists.map((a) => a.name).join(", "),
-        "track-artist",
-      ),
-    );
-    const actions = node("td", undefined, "actions");
-    if (!row.locked && !frozen)
-      for (const action of ["replace", "remove"]) {
-        const button = node(
-          "button",
-          action === "replace" ? "Replace" : "Remove",
-          "quiet",
-        );
-        button.onclick = run(async () => {
-          button.disabled = true;
-          try {
-            renderPreview(
-              await api(`/api/generations/${current.id}/edit`, {
-                track_id: row.track.id,
-                action,
-              }),
-            );
-            await history();
-          } finally {
-            button.disabled = false;
-          }
-        });
-        actions.append(button);
-      }
-    tr.append(
-      node("td", String(i + 1)),
-      title,
-      node("td", row.explanation, "explanation"),
-      actions,
-    );
-    $("tracks").append(tr);
-  });
-  $("export-result").replaceChildren();
-  if (doc.export.status === "complete") {
-    const a = node("a", "Saved. Open your playlist in Spotify ↗");
-    a.href = doc.export.url;
-    a.target = "_blank";
-    a.rel = "noreferrer";
-    $("export-result").append(a);
-  }
-  $("recovery").hidden =
-    !["creating", "uncertain"].includes(doc.export.status) ||
-    !!doc.export.playlist_id;
+  fillSettings(doc.request);
 }
 async function history() {
   const docs = await api("/api/generations");
   $("history").replaceChildren();
   if (!docs.length)
-    $("history").append(
-      node("p", "Your saved generations will appear here.", "muted"),
-    );
+    $("history").append(node("p", "Your saved generations will appear here.", "muted"));
   for (const d of docs) {
     const row = node("div", undefined, "history-row"),
-      button = node("button", d.request.title || "Untitled playlist");
+      old = d.kind !== "open",
+      button = node("button", (d.request.title || "Untitled playlist") + (old ? " (earlier version)" : ""));
     button.onclick = run(async () => {
       await loadGeneration(d.id);
       $("preview").scrollIntoView({ behavior: "smooth" });
     });
     row.append(
       button,
-      node(
-        "small",
-        `${d.request.count} songs · seed ${d.request.seed} · ${new Date(d.created_at).toLocaleString()}`,
-      ),
+      node("small", `${d.request.count} songs · seed ${d.request.seed} · ${new Date(d.created_at).toLocaleString()}`),
     );
     $("history").append(row);
   }
 }
-async function generate() {
+async function job(path, body) {
   if (busy) return;
-  const spec = requestSpec();
   busy = true;
   $("generate").disabled = true;
   $("refresh").disabled = true;
   $("progress").hidden = false;
   try {
-    const { job_id } = await api("/api/generations", spec);
+    const { job_id } = await api(path, body);
     while (true) {
-      const job = await api(`/api/jobs/${job_id}`);
-      $("progress-text").textContent = job.message;
-      if (job.status === "failed") throw new Error(job.message);
-      if (job.status === "complete") {
-        await loadGeneration(job.generation_id);
+      const j = await api(`/api/jobs/${job_id}`);
+      $("progress-text").textContent = j.message;
+      if (j.status === "failed") throw new Error(j.message);
+      if (j.status === "complete") {
+        await loadGeneration(j.generation_id);
         await history();
         $("preview").scrollIntoView({ behavior: "smooth" });
         break;
@@ -351,47 +374,20 @@ $("settings-form").addEventListener(
   "submit",
   run(async (event) => {
     event.preventDefault();
-    await generate();
+    await job("/api/open/generations", requestSpec());
   }),
 );
-$("refresh").onclick = run(generate);
-$("reproduce").onclick = run(async () => {
-  const doc = await api(`/api/generations/${current.id}/reproduce`, null);
-  fillSettings(doc.request);
-  renderPreview(doc);
-  await history();
+$("refresh").onclick = run(async () => {
+  if (!current) return;
+  await job(`/api/open/generations/${current.id}/refresh`, requestSpec());
 });
 $("apply").onclick = run(async () => {
-  renderPreview(
-    await api(`/api/generations/${current.id}/reproduce`, requestSpec()),
-  );
+  // Re-scores the saved data: no network calls. Seeds cannot change here.
+  renderPreview(await api(`/api/open/generations/${current.id}/rescore`, settings()));
   await history();
 });
 $("save").onclick = run(async () => {
-  $("save").disabled = true;
-  try {
-    await api(`/api/generations/${current.id}/export`, {});
-  } finally {
-    renderPreview(await api(`/api/generations/${current.id}`));
-  }
-});
-$("recover").onclick = run(async () => {
-  await api(`/api/generations/${current.id}/recover`, {
-    reference: $("recovery-link").value,
-  });
-  renderPreview(await api(`/api/generations/${current.id}`));
-});
-$("reset-export").onclick = run(async () => {
-  if (
-    !confirm(
-      "Have you checked Spotify and confirmed that this generation did not create a playlist? Resetting can create a duplicate if one already exists.",
-    )
-  )
-    return;
-  await api(`/api/generations/${current.id}/reset-export`, {
-    confirm_no_playlist: true,
-  });
-  renderPreview(await api(`/api/generations/${current.id}`));
+  await api(`/api/open/generations/${current.id}/convert`, {});
 });
 run(async () => {
   controls();

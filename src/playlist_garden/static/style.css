@@ -580,3 +580,8 @@ footer p {
     min-width: 140px;
   }
 }
+
+tr.reserve td { opacity: 0.62; }
+tr.reserve .track-name { font-style: italic; }
+#notes .notice { margin: 0.4rem 0; }
+#artist-go { margin-top: 0.4rem; }

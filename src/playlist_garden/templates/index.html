@@ -34,26 +34,27 @@
               <p class="eyebrow">01 / THE STARTING POINT</p>
               <h2>Plant your seeds</h2>
             </div>
-            <span id="band-count" class="pill">0 / 10 bands</span>
+            <span id="band-count" class="pill">0 / 10 artists</span>
           </div>
           <p class="muted">
-            Every band gets an equal voice. Add up to 10 songs per band to
-            fine-tune its influence.
+            Every artist gets an equal voice. Add up to 10 songs per artist to
+            fine-tune its influence. Nothing here needs a Spotify account.
           </p>
-          <label for="artist-search">Find a band or artist</label>
+          <label for="artist-search">Find an artist</label>
           <input
             id="artist-search"
             type="search"
-            placeholder="Type a name or paste a Spotify artist link"
+            placeholder="Type a name, or paste a Spotify or MusicBrainz artist link"
             autocomplete="off"
             maxlength="300"
             aria-controls="artist-results"
           />
+          <button id="artist-go" type="button" class="outline">Look up</button>
           <div id="artist-results" class="results" aria-live="polite"></div>
           <div id="bands"></div>
           <div id="seed-empty" class="empty">
             Your next favorite song starts here.<small
-              >Add your first band above.</small
+              >Add your first artist above.</small
             >
           </div>
         </section>
@@ -68,69 +69,78 @@
               maxlength="100"
               required
             />
+            <label for="mode">How adventurous?</label
+            ><select id="mode">
+              <option value="within">Within your network (seeds + close neighbours)</option>
+              <option value="combined" selected>Combined (1–2 hops)</option>
+              <option value="outside">Out of network (2–3 hops, one song per artist)</option>
+            </select>
+            <p class="hint" id="mode-help"></p>
             <div class="two-col">
               <div>
                 <label for="count">Number of songs</label
-                ><input
-                  id="count"
-                  type="number"
-                  min="1"
-                  max="200"
-                  value="50"
-                  required
-                />
+                ><input id="count" type="number" min="1" max="200" value="50" required />
+              </div>
+              <div>
+                <label for="length-mode">Counts as</label
+                ><select id="length-mode">
+                  <option value="total">Total length</option>
+                  <option value="add">Songs to add</option>
+                </select>
+              </div>
+            </div>
+            <p class="hint" id="length-help"></p>
+            <div class="range-label">
+              <span id="song-weight-title">Weight of your songs vs the artist</span
+              ><output id="song-weight-label" for="song-weight">50%</output>
+            </div>
+            <input id="song-weight" type="range" min="0" max="100" value="50"
+              aria-labelledby="song-weight-title" />
+            <p class="hint">Songs are averaged: 1 song or 10 weigh the same. Artists with no data for a song are ignored.</p>
+            <label class="toggle-row" for="custom-mix"
+              ><span>Fine-tune repeats and variety<small id="mix-help">Using the mode's preset.</small></span
+              ><input id="custom-mix" type="checkbox" role="switch"
+            /></label>
+            <div id="mix-controls" hidden>
+              <div class="range-label">
+                <span id="gamma-title">Repeat penalty (per extra song by one artist)</span
+                ><output id="gamma-label" for="gamma">×0.60</output>
+              </div>
+              <input id="gamma" type="range" min="0" max="100" value="60" aria-labelledby="gamma-title" />
+              <div class="range-label">
+                <span id="lam-title">Variety (diversity weight)</span
+                ><output id="lam-label" for="lam">0.30</output>
+              </div>
+              <input id="lam" type="range" min="0" max="100" value="30" aria-labelledby="lam-title" />
+            </div>
+            <div class="two-col">
+              <div>
+                <label for="reserve">Reserves</label
+                ><input id="reserve" type="number" min="0" max="100" value="30" />
               </div>
               <div>
                 <label for="seed">Random seed</label
-                ><input
-                  id="seed"
-                  type="number"
-                  min="-9007199254740991"
-                  max="9007199254740991"
-                  value="42"
-                  step="1"
-                  required
-                />
+                ><input id="seed" type="number" min="-9007199254740991"
+                  max="9007199254740991" value="42" step="1" required />
               </div>
             </div>
             <label class="toggle-row" for="include"
               ><span
                 >Include all input songs<small id="include-help"
-                  >Your selected songs get a guaranteed place.</small
+                  >Your selected songs stay locked in the list.</small
                 ></span
               ><input id="include" type="checkbox" role="switch" checked
             /></label>
-            <label for="discovery">Discovery mix</label
-            ><select id="discovery">
-              <option value="adjustable">Choose the mix</option>
-              <option value="relevance">Let relevance decide</option>
-            </select>
-            <div id="mix-controls">
-              <div class="range-label">
-                <span id="percent-title">From other bands</span
-                ><output id="percent-label" for="percent">50%</output>
-              </div>
-              <input
-                id="percent"
-                type="range"
-                min="0"
-                max="100"
-                value="50"
-                aria-labelledby="percent-title"
-              />
-              <p class="hint" id="mix-help">
-                Applies to songs added after your mandatory inputs.
-              </p>
-            </div>
             <label for="ordering">Order the playlist</label
             ><select id="ordering">
+              <option value="score">By closeness</option>
+              <option value="artist">By artist name</option>
               <option value="random">Randomized</option>
-              <option value="band">By band name</option>
-              <option value="song">By song name</option>
             </select>
             <p class="hint">
-              Same seed + same saved data = same playlist. Refreshing data can
-              change the results.
+              Same seed + same saved data = same playlist. Changing repeats,
+              variety, song weight or length re-scores the saved data without
+              any network calls.
             </p>
             <button id="generate" type="submit" class="primary full">
               Generate playlist <span>↗</span>
@@ -153,38 +163,23 @@
         <div id="warnings" class="hint"></div>
         <div id="shortage" class="notice" hidden></div>
         <div class="toolbar">
-          <button id="save" class="primary">Save to Spotify</button
-          ><button id="reproduce" class="outline">
-            Reproduce this generation</button
-          ><button id="apply" class="outline">
-            Apply settings to saved data</button
+          <button id="apply" class="primary">Re-score with these settings</button
           ><button id="refresh" class="outline">Refresh recommendations</button
+          ><button id="save" class="outline">Convert to Spotify</button
           ><a id="csv" class="text-link">CSV ↓</a
           ><a id="json" class="text-link">JSON ↓</a>
         </div>
         <div id="export-result" role="status"></div>
-        <div id="recovery" class="notice" hidden>
-          <p>Creation may have succeeded. Check Spotify before retrying.</p>
-          <label for="recovery-link"
-            >Link to the playlist created for this generation</label
-          ><input
-            id="recovery-link"
-            placeholder="https://open.spotify.com/playlist/…"
-          />
-          <div class="toolbar">
-            <button id="recover" class="outline">Attach playlist</button
-            ><button id="reset-export" class="outline">
-              I checked: no playlist exists
-            </button>
-          </div>
-        </div>
+        <div id="notes"></div>
+        <div id="funnel" class="hint"></div>
         <div class="table-scroll">
           <table>
             <thead>
               <tr>
                 <th>#</th>
                 <th>SONG / ARTIST</th>
-                <th>WHY IT FITS</th>
+                <th>SOURCE · POPULARITY PROXY</th>
+                <th>SPOTIFY</th>
                 <th><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
@@ -203,21 +198,19 @@
     <footer>
       <span>Made from your taste, connected by listening data.</span
       ><span
-        >Discovery:
-        <a href="https://www.last.fm" target="_blank" rel="noreferrer"
-          >Last.fm</a
-        >
-        · Catalogue & playlists:
-        <a href="https://www.spotify.com" target="_blank" rel="noreferrer"
-          >Spotify</a
-        ></span
+        >Data:
+        <a href="https://musicbrainz.org" target="_blank" rel="noreferrer">MusicBrainz</a>
+        and
+        <a href="https://listenbrainz.org" target="_blank" rel="noreferrer">ListenBrainz</a>
+        · Playlists later:
+        <a href="https://www.spotify.com" target="_blank" rel="noreferrer">Spotify</a></span
       >
       <p>
-        Your Spotify tokens and generation history stay in the local data
-        directory. This app sends artist/song searches to Spotify and seed names
-        to Last.fm. No listening history is requested. Disconnect Spotify to
-        remove its local tokens; remove the data directory to delete local
-        history.
+        Generating sends the artist and song names you enter to MusicBrainz and
+        ListenBrainz (open data, no account, no keys). Popularity of recordings
+        is a proxy, not play counts. Spotify is only used to connect and, later,
+        to convert a finished list. Your Spotify tokens and generation history
+        stay in the local data directory.
       </p>
     </footer>
   </body>
