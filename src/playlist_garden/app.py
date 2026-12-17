@@ -394,6 +394,8 @@ def create_app(settings=None):
             "include_inputs",
             "seed",
             "title",
+            "own_songs",
+            "discount",
         }
         spec = OpenRequest.model_validate(
             doc["request"] | {k: v for k, v in payload.items() if k in allowed}

@@ -36,7 +36,7 @@ SETS = {
 }
 # The centroid strategy was measured against these and removed (it lost on every set). Its
 # results are in the commit history and the report; only the discount variants remain.
-VARIANTS = [("per-seed sqrt", "per_seed", 0.5), ("per-seed 1/x", "per_seed", 1.0)]
+VARIANTS = [("per-seed sqrt", "per_seed", "sqrt"), ("per-seed 1/x", "per_seed", "inverse")]
 
 
 def best_seed_cos(walk, artist):
@@ -63,8 +63,8 @@ async def artist_level(data, name, seeds, floor, n=30):
     walk = await BeamWalk(data).run(seeds, "outside", 25, songs=False)
     rows = {}
     for label, method, beta in VARIANTS:
-        scoring.OUTSIDE_BETA, scoring.OUTSIDE_FLOOR = beta, floor
-        req = OpenRequest(seeds=seeds, mode="outside", count=n)
+        scoring.OUTSIDE_FLOOR = floor
+        req = OpenRequest(seeds=seeds, mode="outside", count=n, discount=beta)
         params = params_for(req)
         res = relevance_ex(walk, params, n)
         await BeamWalk(data).fetch_tags(res.shortlist + shortlist(res.rel, 60), walk)
@@ -99,8 +99,8 @@ async def artist_level(data, name, seeds, floor, n=30):
 async def song_level(data, name, seeds, floor, count):
     print(f"\n=== {name}: final songs (count {count})")
     for label, method, beta in VARIANTS:
-        scoring.OUTSIDE_BETA, scoring.OUTSIDE_FLOOR = beta, floor
-        req = OpenRequest(seeds=seeds, mode="outside", count=count)
+        scoring.OUTSIDE_FLOOR = floor
+        req = OpenRequest(seeds=seeds, mode="outside", count=count, discount=beta)
         started = time.perf_counter()
         doc = await generate(data, req)
         walk_artists = [

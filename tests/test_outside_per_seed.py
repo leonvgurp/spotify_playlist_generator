@@ -89,3 +89,11 @@ def test_group_cap_limits_seed_artist_share():
     assert sum(a in {"seedA", "seedB"} for a, _, _ in capped) == 2
     free = rank_slots(rel, {}, 1.0, 0.0, 3, 6)
     assert sum(a in {"seedA", "seedB"} for a, _, _ in free) == 6
+
+
+def test_discount_is_a_request_setting_mapped_to_the_exponent():
+    from test_scoring import params as make_params
+
+    assert make_params(mode="outside").beta == 0.5  # default: sqrt
+    assert make_params(mode="outside", discount="sqrt").beta == 0.5
+    assert make_params(mode="outside", discount="inverse").beta == 1.0

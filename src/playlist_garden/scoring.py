@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 RRF_K = 60
-OUTSIDE_BETA = 0.5  # degree discount: 0.5 = 1/sqrt(in-degree), 1.0 = 1/in-degree
+DISCOUNT_BETA = {"sqrt": 0.5, "inverse": 1.0}  # divide by in-degree ** beta
 OUTSIDE_FLOOR = 0.15  # coherence gate: minimum tag cosine to the seed
 OUTSIDE_TOP_K = 60  # per-seed candidates whose tags are fetched so the gate can judge them
 
@@ -203,7 +203,7 @@ def params_for(request) -> Params:
         exclude_near=preset.exclude_near,
         seed=request.seed,
         own_songs=getattr(request, "own_songs", "limited"),
-        beta=OUTSIDE_BETA,
+        beta=DISCOUNT_BETA[getattr(request, "discount", "sqrt")],
         floor=OUTSIDE_FLOOR,
     )
 

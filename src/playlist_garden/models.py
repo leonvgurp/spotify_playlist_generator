@@ -103,6 +103,9 @@ class OpenRequest(BaseModel):
     # How many non-input songs by the seed artists themselves (modes a and b): none, about a third
     # of the selected slots (default), or no cap.
     own_songs: Literal["off", "limited", "all"] = "limited"
+    # Mode c hub discount: divide a candidate's walk score by sqrt(in-degree) or by in-degree.
+    # Not decided by the tag-cosine metric alone, so it stays a setting (default sqrt).
+    discount: Literal["sqrt", "inverse"] = "sqrt"
     ordering: Literal["score", "artist", "random"] = "score"
     seed: int = Field(default=42, ge=-(2**63), le=2**63 - 1)
     title: str = Field(default="Discovery playlist", max_length=100)

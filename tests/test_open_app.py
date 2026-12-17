@@ -199,3 +199,24 @@ def test_the_last_remaining_song_cannot_be_removed(client):
         f"/api/open/generations/{left['id']}/edit", json={"rank": 1, "action": "remove"}
     )
     assert last.status_code == 422 and "at least one song" in last.json()["detail"]
+
+
+def test_discount_and_own_songs_are_rescore_settings(client, monkeypatch):
+    doc = make(client, mode="outside", count=6)
+    assert doc["request"]["discount"] == "sqrt" and doc["request"]["own_songs"] == "limited"
+
+    def forbidden(*a, **k):
+        raise AssertionError("network used")
+
+    monkeypatch.setattr(app_module, "OpenData", forbidden)
+    new = client.post(
+        f"/api/open/generations/{doc['id']}/rescore",
+        json={"discount": "inverse", "own_songs": "off"},
+    )
+    assert new.status_code == 200
+    assert (
+        new.json()["request"]["discount"] == "inverse"
+        and new.json()["request"]["own_songs"] == "off"
+    )
+    bad = client.post(f"/api/open/generations/{doc['id']}/rescore", json={"discount": "cube"})
+    assert bad.status_code == 422
