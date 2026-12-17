@@ -1,0 +1,227 @@
+"""Spotify-free playlist generation: walk -> score -> rank slots -> pick recordings -> rows.
+
+`generate` may use the network (MusicBrainz and ListenBrainz labs only, never Spotify).
+`rescore` re-ranks from a stored snapshot and makes NO network calls: it only considers artists
+whose recordings were already collected, and reports a shortage rather than fetching more.
+"""
+
+import math
+import random
+
+from .matching import normalized, title_key
+from .models import OPEN_ALGORITHM_VERSION, OpenRequest
+from .picker import PROXY_LABEL, Funnel, PickRow, RecordingPicker
+from .scoring import params_for, rank_slots, relevance, shortlist, tag_vector
+from .walk import BeamWalk, WalkData
+
+
+def locked_rows(request: OpenRequest, walk: WalkData):
+    rows = []
+    for seed in request.seeds:
+        info = walk.seeds.get(seed.key)
+        for song in seed.songs:
+            known = walk.songs.get(f"{seed.key}|{title_key(song.title)}")
+            flags = [] if known and known.mbid else ["input song not found in MusicBrainz"]
+            rows.append(
+                {
+                    "artist": seed.name,
+                    "artist_mbid": info.mbid if info else None,
+                    "title": song.title,
+                    "recording_mbid": known.mbid if known else None,
+                    "source": "seed song",
+                    "proxy": "",
+                    "score": None,
+                    "spotify_id": song.spotify_id or None,
+                    "flags": flags,
+                    "locked": True,
+                    "explanation": "Selected input · locked",
+                }
+            )
+    return rows
+
+
+def target_counts(request: OpenRequest, n_locked: int):
+    """(songs to add, reserves). `total` counts the locked inputs toward the length."""
+    locked = n_locked if request.include_inputs else 0
+    add = request.count - locked if request.length_mode == "total" else request.count
+    if add < 1:
+        raise ValueError(f"Choose a total above {locked} or switch to 'number to add'.")
+    return add, math.ceil(add * request.reserve_percent / 100)
+
+
+def _locked_keys(rows):
+    keys = set()
+    for r in rows:
+        if r["recording_mbid"]:
+            keys.add(r["recording_mbid"])
+        keys.add(normalized(r["artist"]) + "|" + title_key(r["title"]))
+    return keys
+
+
+def _ordered(rows, request):
+    if request.ordering == "artist":
+        return sorted(rows, key=lambda r: (r["artist"].casefold(), r["title"].casefold()))
+    if request.ordering == "random":
+        rows = sorted(rows, key=lambda r: r["recording_mbid"])
+        random.Random(f"{request.seed}:order").shuffle(rows)
+    return rows
+
+
+async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=None):
+    params = params_for(request)
+    locked = locked_rows(request, walk) if request.include_inputs else []
+    add, reserves = target_counts(request, len(locked))
+    total = add + reserves
+    rel = relevance(walk, params)
+    if allowed is not None:
+        rel = {a: v for a, v in rel.items() if a in allowed}
+    if not offline:
+        # Tags (and names) only for the shortlist that needs a tag distance, one MB call per 25.
+        await BeamWalk(data).fetch_tags(shortlist(rel, max(60, total * 2)), walk)
+        rel = relevance(walk, params)
+    funnel.counts["artists_reached"] = len(walk.hops)
+    funnel.counts["artists_scored"] = len(rel)
+    tag_vecs = {a: tag_vector(t) for a, t in walk.tags.items()}
+    names = {a: walk.names.get(a, "") for a in rel}
+    for a in [a for a in rel if not names[a]]:
+        funnel.dropped["artist:no_name"] += 1
+        rel.pop(a)
+    exclude = _locked_keys(locked)
+    slots = rank_slots(
+        rel, tag_vecs, params.gamma, params.lam, params.per_artist, total * 2, params.seed
+    )
+    chosen = await picker.collect(slots, names, walk, total, exclude)
+    if len(chosen) < total and params.per_artist == 1 and rel:
+        # Pool ran short: allow a second track from the top artists before widening the beam.
+        already = {a: 1 for a, _, _ in slots}
+        more = rank_slots(
+            rel,
+            tag_vecs,
+            0.05,
+            params.lam,
+            2,
+            total,
+            params.seed,
+            already=already,
+            skip={(a, 0) for a in rel},
+        )
+        extra = await picker.collect(
+            more, names, walk, total - len(chosen), exclude | {c.recording_mbid for c, _ in chosen}
+        )
+        for pick, score in extra:
+            pick.flags.append("second track from this artist (pool was short)")
+        chosen += extra
+    return params, locked, add, reserves, chosen
+
+
+def _rows(locked, chosen, add, request):
+    ranked = [(p, s) for p, s in chosen]
+    body = []
+    for i, (pick, score) in enumerate(ranked):
+        body.append(
+            {
+                "artist": pick.artist,
+                "artist_mbid": pick.artist_mbid,
+                "title": pick.title,
+                "recording_mbid": pick.recording_mbid,
+                "source": pick.source,
+                "proxy": pick.proxy,
+                "score": round(score, 4),
+                "spotify_id": pick.spotify_id,
+                "flags": pick.flags,
+                "locked": False,
+                "reserve": i >= add,
+                "explanation": (
+                    "Recording also listened to alongside your songs"
+                    if pick.source == "similar-recording"
+                    else "Single by a related artist (popularity proxy)"
+                ),
+            }
+        )
+    selected = _ordered([r for r in body if not r["reserve"]], request)
+    reserve = [r for r in body if r["reserve"]]
+    rows = locked + selected + reserve
+    for rank, row in enumerate(rows, 1):
+        row["rank"] = rank
+        row.setdefault("reserve", False)
+    return rows
+
+
+def _document(request, walk, picker, funnel, rows, add, locked, status, message=""):
+    selected = sum(1 for r in rows if not r["reserve"] and not r["locked"])
+    return {
+        "kind": "open",
+        "request": request.model_dump(),
+        "snapshot": {
+            "walk": walk.model_dump(mode="json"),
+            "picks": {a: [p.model_dump() for p in ps] for a, ps in picker.cache.items()},
+            "funnel": funnel.as_dict(),
+            "data_version": {
+                "similarity": "ListenBrainz labs similar-artists / similar-recordings",
+                "algorithm": walk.algorithm,
+                "captured_at": walk.captured_at,
+            },
+            "proxy": PROXY_LABEL,
+            "warnings": [message] if message else [],
+        },
+        "algorithm_version": OPEN_ALGORITHM_VERSION,
+        "tracks": rows,
+        "status": status,
+        "shortage": {"message": message, "wanted": add, "got": selected} if message else None,
+        "export": {},
+        "excluded": [],
+        "edited": False,
+    }
+
+
+def _finish(request, walk, picker, funnel, locked, chosen, add):
+    rows = _rows(locked, chosen, add, request)
+    got = sum(1 for r in rows if not r["reserve"] and not r["locked"])
+    message = ""
+    if got < add:
+        message = (
+            f"Found {got} of {add} songs. Reduce the length, try another mode, or refresh "
+            "recommendations to widen the search."
+        )
+    return _document(
+        request,
+        walk,
+        picker,
+        funnel,
+        rows,
+        add,
+        locked,
+        "ready" if not message else "shortage",
+        message,
+    )
+
+
+async def generate(
+    data, request: OpenRequest, have: WalkData | None = None, progress=None, picks_cache=None
+):
+    """Network path (MusicBrainz + labs). `have` and `picks_cache` come from an earlier snapshot."""
+    say = progress or (lambda m: None)
+    say("Resolving your artists and songs…")
+    walk = await BeamWalk(data).run(request.seeds, request.mode, request.beam, have=have)
+    if not any(i.mbid for i in walk.seeds.values()):
+        raise ValueError("None of your artists could be found in MusicBrainz. Check the spelling.")
+    funnel = Funnel()
+    picker = RecordingPicker(data, funnel, per_artist=params_for(request).per_artist)
+    picker.cache = {a: [PickRow(**p) for p in ps] for a, ps in (picks_cache or {}).items()}
+    say("Ranking artists and choosing recordings…")
+    params, locked, add, reserves, chosen = await _rank_and_pick(
+        request, walk, picker, data, False, funnel
+    )
+    return _finish(request, walk, picker, funnel, locked, chosen, add)
+
+
+async def rescore(request: OpenRequest, snapshot: dict):
+    """Re-rank from a stored snapshot with ZERO network calls."""
+    walk = WalkData.model_validate(snapshot["walk"])
+    funnel = Funnel()
+    picker = RecordingPicker(None, funnel, per_artist=params_for(request).per_artist)
+    picker.cache = {a: [PickRow(**p) for p in ps] for a, ps in snapshot["picks"].items()}
+    params, locked, add, reserves, chosen = await _rank_and_pick(
+        request, walk, picker, None, True, funnel, allowed=set(picker.cache)
+    )
+    return _finish(request, walk, picker, funnel, locked, chosen, add)

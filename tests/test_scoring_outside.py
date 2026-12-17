@@ -81,3 +81,20 @@ def test_presets_match_the_brief():
     assert 1 < b.depth <= 2 and 0.5 <= b.gamma <= 0.7 and 0 < b.lam < c.lam
     assert c.exclude_near and c.per_artist == 1 and c.depth >= 2
     assert cosine(tag_vector(["x"]), tag_vector(["x"])) == pytest.approx(1.0)
+
+
+def test_high_lambda_also_discourages_repeating_a_chosen_artist():
+    rel = {"a": 1.0, "b": 0.6}
+    tags = {"a": tag_vector(["rock"]), "b": tag_vector(["rock"])}  # b is a clone of a
+    slots = rank_slots(rel, tags, 1.0, 0.8, 2, 3)
+    # with gamma 1 a repeat of "a" costs lambda; a new artist costs lambda * 1.0 (identical tags)
+    # a clone costs exactly as much as a repeat, so the more relevant "a" wins the second slot
+    assert [x[0] for x in slots][:2] == ["a", "a"]
+    tags2 = {"a": tag_vector(["rock"]), "b": tag_vector(["jazz"])}
+    assert [x[0] for x in rank_slots(rel, tags2, 1.0, 0.8, 2, 3)][:2] == ["a", "b"]
+
+
+def test_second_pass_slots_continue_from_taken_counts():
+    rel = {"a": 1.0, "b": 0.5}
+    more = rank_slots(rel, {}, 0.05, 0.0, 2, 2, already={"a": 1, "b": 1}, skip={("a", 0), ("b", 0)})
+    assert [(a, k) for a, k, _ in more] == [("a", 1), ("b", 1)]

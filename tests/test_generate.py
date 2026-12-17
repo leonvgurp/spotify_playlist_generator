@@ -1,0 +1,186 @@
+import asyncio
+
+import pytest
+
+from playlist_garden.generate import generate, rescore, target_counts
+from playlist_garden.models import OpenRequest, SeedInput, SongInput
+
+NBR = {"S": [(f"N{i}", 100 - i) for i in range(1, 7)]}
+for i in range(1, 7):
+    NBR[f"N{i}"] = [(f"H{i}a", 90), (f"H{i}b", 60), ("S", 50)]
+for i in range(1, 7):
+    for s in "ab":
+        NBR[f"H{i}{s}"] = [(f"Z{i}{s}", 50)]
+ARTISTS = {a for v in NBR.values() for a, _ in v} | set(NBR)
+
+
+class FakeData:
+    """Every MusicBrainz/labs call it serves is recorded. There is no Spotify here at all."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def acr_lookup(self, pairs):
+        self.calls.append("acr")
+        out = []
+        for artist, title in pairs:
+            if artist == "Seed Band":
+                out.append(
+                    {
+                        "artist_mbids": ["S"],
+                        "artist_credit_name": artist,
+                        "recording_name": title or "x",
+                        "recording_mbid": "rec-" + (title or "x"),
+                    }
+                )
+            else:  # single titles of other artists
+                out.append(
+                    {
+                        "artist_mbids": [artist.upper()],
+                        "artist_credit_name": artist,
+                        "recording_name": title,
+                        "recording_mbid": f"rec-{artist}-{title}",
+                    }
+                )
+        return out
+
+    async def canonical_rows(self, mbids):
+        self.calls.append("canon")
+        return [
+            {
+                "recording_mbid": m,
+                "canonical_recording_mbid": "canon-" + m,
+                "artist_credit_mbids": ["N1"],
+                "length": 200000,
+            }
+            for m in mbids
+        ]
+
+    async def artist_cards(self, mbids):
+        self.calls.append("cards")
+        return {
+            m: {
+                "name": m.lower() if m != "S" else "Seed Band",
+                "tags": ["rock"] if m.startswith(("N", "S")) else ["jazz"],
+            }
+            for m in mbids
+        }
+
+    async def spotify_ids(self, mbids):
+        self.calls.append("sp")
+        return [[f"sp-{m}"] for m in mbids]
+
+    async def mb(self, path, **params):
+        self.calls.append("mb:" + path)
+        if path == "release-group":
+            a = params["artist"]
+            titles = [f"{a} one", f"{a} two", f"{a} three", f"{a} four"]
+            return {
+                "release-groups": [
+                    {
+                        "title": t,
+                        "secondary-types": [],
+                        "rating": {"votes-count": 5 - i},
+                        "first-release-date": f"199{i}",
+                    }
+                    for i, t in enumerate(titles)
+                ],
+                "release-group-count": 4,
+            }
+        return {}
+
+    async def labs_get(self, endpoint, **params):
+        self.calls.append("labs:" + endpoint)
+        if endpoint == "similar-recordings":
+            return [
+                {
+                    "recording_mbid": "rx",
+                    "recording_name": "Neighbour",
+                    "artist_credit_name": "n1",
+                    "score": 30,
+                    "artist_credit_mbids": None,
+                }
+            ]
+        return [
+            {"artist_mbid": n, "name": n.lower(), "score": s}
+            for n, s in NBR.get(params["artist_mbids"], [])
+        ]
+
+
+def request(**kw):
+    seeds = [
+        SeedInput(name="Seed Band", songs=[SongInput(title="Locked Song", spotify_id="x" * 22)])
+    ]
+    return OpenRequest(seeds=seeds, **kw)
+
+
+def run(req, **kw):
+    data = FakeData()
+    doc = asyncio.run(generate(data, req, **kw))
+    return data, doc
+
+
+def test_generation_never_touches_spotify_and_labels_the_proxy():
+    data, doc = run(request(mode="combined", count=10))
+    assert not any("spotify" in c.lower() and c != "sp" for c in data.calls)
+    selected = [r for r in doc["tracks"] if not r["reserve"]]
+    assert len(selected) == 10 and doc["algorithm_version"] == "open-data-v1"
+    assert all(r["proxy"] for r in selected if not r["locked"])
+    assert doc["snapshot"]["data_version"]["algorithm"].startswith("session_based")
+
+
+def test_total_counts_locked_inputs_and_add_does_not():
+    _, total = run(request(mode="within", count=10, length_mode="total"))
+    _, add = run(request(mode="within", count=10, length_mode="add"))
+    sel = lambda d: [r for r in d["tracks"] if not r["reserve"]]  # noqa: E731
+    assert len(sel(total)) == 10 and sum(r["locked"] for r in sel(total)) == 1
+    assert len(sel(add)) == 11 and sum(r["locked"] for r in sel(add)) == 1
+    assert total["tracks"][0]["locked"] and total["tracks"][0]["title"] == "Locked Song"
+
+
+def test_reserves_are_about_thirty_percent_and_flagged():
+    _, doc = run(request(mode="within", count=10, reserve_percent=30))
+    reserves = [r for r in doc["tracks"] if r["reserve"]]
+    assert len(reserves) == 3 and all(not r["locked"] for r in reserves)
+
+
+def test_modes_pick_different_artists():
+    _, a = run(request(mode="within", count=10))
+    _, c = run(request(mode="outside", count=10))
+    arts = lambda d: {r["artist_mbid"] for r in d["tracks"] if not r["locked"]}  # noqa: E731
+    assert not ({"S"} | {f"N{i}" for i in range(1, 7)}) & arts(c)  # out of network
+    assert arts(a) <= {"S"} | {f"N{i}" for i in range(1, 7)}
+    per_artist = [r["artist_mbid"] for r in c["tracks"] if not r["locked"] and not r["reserve"]]
+    assert len(per_artist) == len(set(per_artist))  # max one track per artist in mode c
+
+
+def test_rescore_makes_no_network_calls_and_responds_to_settings():
+    _, doc = run(request(mode="combined", count=12, gamma=1.0, lam=0.0))
+    first = [(r["artist_mbid"], r["title"]) for r in doc["tracks"]]
+    changed = request(mode="combined", count=12, gamma=0.1, lam=0.8, song_weight=0.2)
+    again = asyncio.run(rescore(changed, doc["snapshot"]))  # data=None: any call would crash
+    assert again["status"] in {"ready", "shortage"}
+    assert [(r["artist_mbid"], r["title"]) for r in again["tracks"]] != first
+    smaller = asyncio.run(rescore(request(mode="combined", count=5), doc["snapshot"]))
+    assert sum(1 for r in smaller["tracks"] if not r["reserve"]) == 5
+
+
+def test_refresh_with_a_deeper_mode_fetches_only_missing_hops():
+    first_data, doc = run(request(mode="within", count=8))
+    from playlist_garden.walk import WalkData
+
+    walk = WalkData.model_validate(doc["snapshot"]["walk"])
+    data = FakeData()
+    asyncio.run(
+        generate(
+            data, request(mode="combined", count=8), have=walk, picks_cache=doc["snapshot"]["picks"]
+        )
+    )
+    labs = [c for c in data.calls if c == "labs:similar-artists"]
+    assert len(labs) == 6  # the six hop-1 artists, not the seed again
+    assert "labs:similar-recordings" not in data.calls  # songs were already in the snapshot
+
+
+def test_too_small_a_total_is_a_clear_error():
+    with pytest.raises(ValueError, match="above 1"):
+        target_counts(request(count=1, length_mode="total"), 1)

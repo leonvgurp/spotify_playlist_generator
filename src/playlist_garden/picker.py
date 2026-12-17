@@ -179,6 +179,8 @@ class RecordingPicker:
             await self.prepare(artists, walk)
             self.funnel.counts["artists_reached_in_ranking"] += len(artists)
             for artist, k, score in part:
+                if len(chosen) >= target:
+                    break
                 options = self.cache.get(artist, [])
                 if k >= len(options):
                     if options:

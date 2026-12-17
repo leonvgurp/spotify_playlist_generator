@@ -130,8 +130,8 @@ def rank_slots(
     """Greedy MMR ordering of (artist, k) track slots.
 
     effective(c) = (1 - lam) * rel(c) * gamma**k_c  -  lam * max cosine(tags(c), tags(chosen))
-    where k_c is how many slots artist c already has. The diversity term only applies to an
-    artist's first slot (later slots are governed by gamma). Ties break by a seeded shuffle.
+    where k_c is how many slots artist c already has. A repeat by an already-chosen artist counts
+    as fully similar to itself (penalty lam), on top of gamma. Ties break by a seeded shuffle.
     """
     rng = random.Random(f"{seed}:slots")
     order = sorted(relevance)
@@ -147,7 +147,9 @@ def rank_slots(
             if k >= per_artist or (a, k) in skip:
                 continue
             score = (1 - lam) * rel * (gamma**k)
-            if k == 0 and lam and chosen:
+            if k:
+                score -= lam  # another track by a chosen artist is maximally "similar" to itself
+            elif lam and chosen:
                 score -= lam * max(cosine(tag_vecs.get(a, {}), tag_vecs.get(c, {})) for c in chosen)
             if best is None or (score, -tiebreak[a]) > (best_score, -tiebreak[best]):
                 best, best_score = a, score
