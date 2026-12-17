@@ -11,6 +11,8 @@ class Settings:
     redirect_uri: str = "http://127.0.0.1:8000/auth/callback"
     lastfm_api_key: str = ""
     data_dir: Path = Path("data")
+    # Contact URL or email appended to the User-Agent of MusicBrainz/ListenBrainz requests.
+    open_data_contact: str = ""
 
     @classmethod
     def load(cls):
@@ -20,4 +22,5 @@ class Settings:
             redirect_uri=os.getenv("SPOTIFY_REDIRECT_URI", cls.redirect_uri),
             lastfm_api_key=os.getenv("LASTFM_API_KEY", ""),
             data_dir=Path(os.getenv("PLAYLIST_DATA_DIR", "data")),
+            open_data_contact=os.getenv("OPEN_DATA_CONTACT", ""),
         )

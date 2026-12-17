@@ -15,6 +15,7 @@ class Track(BaseModel):
     name: str = Field(min_length=1)
     artists: list[Artist] = Field(min_length=1)
     album: str = ""
+    album_type: str = ""
     isrc: str | None = None
     duration_ms: int = 0
     playable: bool = True

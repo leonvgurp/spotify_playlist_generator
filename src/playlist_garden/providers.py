@@ -17,6 +17,12 @@ class ProviderError(Exception):
     pass
 
 
+class ProviderRateLimited(ProviderError):
+    def __init__(self, provider, retry_after):
+        self.retry_after = retry_after
+        super().__init__(f"{provider} rate limit reached. Retry after {retry_after:g} seconds.")
+
+
 class ProviderHTTPError(ProviderError):
     def __init__(self, provider, status):
         self.status = status
@@ -41,7 +47,7 @@ async def request_json(client, method, url, *, provider, **kwargs):
             if method == "GET" and attempt < 2 and 0 <= delay <= 5:
                 await asyncio.sleep(delay)
                 continue
-            raise ProviderError(f"{provider} rate limit reached. Retry after {delay:g} seconds.")
+            raise ProviderRateLimited(provider, delay)
         if response.status_code >= 500 and method == "GET" and attempt < 2:
             await asyncio.sleep(attempt + 1)
             continue
@@ -74,6 +80,7 @@ def track_from(data):
         name=data["name"],
         artists=[artist_from(a) for a in data["artists"]],
         album=data.get("album", {}).get("name", ""),
+        album_type=data.get("album", {}).get("album_type", ""),
         isrc=data.get("external_ids", {}).get("isrc"),
         duration_ms=data.get("duration_ms", 0),
         playable=data.get("is_playable", True)
@@ -168,6 +175,12 @@ class Spotify:
             return token["access_token"]
 
     async def call(self, method, path, **kwargs):
+        # Circuit breaker: after a 429 Spotify says when to come back (it has been ~23 hours).
+        # Keep that in the store and send nothing until then, so scripts and the app cannot
+        # extend the penalty by retrying.
+        blocked_until = self.store.get("rate_limited_until", 0)
+        if blocked_until > time.time():
+            raise ProviderRateLimited("Spotify", blocked_until - time.time())
         for attempt in range(2):
             token = await self.access_token(force=attempt == 1)
             try:
@@ -179,6 +192,10 @@ class Spotify:
                     headers={"Authorization": f"Bearer {token}"},
                     **kwargs,
                 )
+            except ProviderRateLimited as exc:
+                if exc.retry_after > 60:
+                    self.store.put("rate_limited_until", time.time() + exc.retry_after)
+                raise
             except ProviderHTTPError as exc:
                 if exc.status != 401 or attempt:
                     raise

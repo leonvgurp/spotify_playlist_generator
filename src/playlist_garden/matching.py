@@ -46,3 +46,74 @@ def choose_match(artist, title, results):
     if len(keys) != 1:
         return None
     return min(valid, key=lambda t: t.id)
+
+
+LIVE_ALBUM = re.compile(r"\b(live|in concert|unplugged|bootleg)\b", re.I)
+DURATION_TOLERANCE_MS = 3000
+# Remasters are not excluded: they are often the canonical Spotify release. A wrong edit is
+# caught by the duration check instead.
+_ALTERNATE = re.compile(
+    r"(?:\s[-–—]\s|\()[^()]*(?:\blive\b|\bremix\b|\bacoustic\b|\binstrumental\b|"
+    r"\bkaraoke\b|\bdemo\b|\bedit\b)",
+    re.I,
+)
+
+
+def alternate_edit(title):
+    return bool(_ALTERNATE.search(title))
+
+
+DASH_MARKER = re.compile(
+    r"\s[-–—]\s[^()]*\b(?:live|remaster(?:ed)?|remix|acoustic|instrumental|karaoke|demo|edit|"
+    r"mono|stereo|version|mix)\b.*$",
+    re.I,
+)
+
+
+def title_key(title):
+    """Normalized title without parenthetical or dash-suffix markers.
+
+    'Song (feat. X)' and 'Song - Remastered 2011' both become 'song'. Whether such a version is
+    acceptable is decided separately by `alternate_version`."""
+    title = DASH_MARKER.sub("", title)
+    return normalized(re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", title))
+
+
+def candidate_problem(track, artist):
+    """Why a Spotify track must not be picked for `artist` without any MusicBrainz reference.
+
+    Returns None when acceptable. Used for the Spotify-search-order proxy (C)."""
+    if not track.playable:
+        return "unplayable"
+    if not any(normalized(a.name) == normalized(artist) for a in track.artists):
+        return "artist_mismatch"
+    if alternate_edit(track.name):
+        return "alternate_title"
+    if track.album_type == "compilation":
+        return "compilation_album"
+    if LIVE_ALBUM.search(track.album or ""):
+        return "live_album"
+    return None
+
+
+def verify_track(track, artist, title, length_ms=None, isrc=None):
+    """Check a Spotify track against what was intended. Returns 'ok' or a reason code.
+
+    A matching ISRC is accepted outright. Otherwise the artist must be credited, the title must
+    match once parenthetical markers are stripped, it must not be an alternate version unless the
+    intended title is one, and the duration must be within ~3 s of `length_ms` when known."""
+    if track is None:
+        return "missing"
+    if not track.playable:
+        return "unplayable"
+    if isrc and track.isrc and track.isrc.upper() == isrc.upper():
+        return "ok"
+    if not any(normalized(a.name) == normalized(artist) for a in track.artists):
+        return "artist_mismatch"
+    if title_key(track.name) != title_key(title):
+        return "title_mismatch"
+    if alternate_edit(track.name) and not alternate_edit(title):
+        return "alternate_version"
+    if length_ms and abs(track.duration_ms - length_ms) > DURATION_TOLERANCE_MS:
+        return "duration_mismatch"
+    return "ok"

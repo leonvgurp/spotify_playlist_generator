@@ -107,3 +107,33 @@ def test_spotify_links_are_not_arbitrary_urls():
     )
     assert spotify_reference(f"spotify:track:{identifier}", "track") == identifier
     assert spotify_reference("https://evil.example/artist/" + identifier, "artist") is None
+
+
+def test_long_spotify_rate_limit_trips_a_circuit_breaker(tmp_path):
+    import asyncio
+
+    import httpx
+
+    from playlist_garden.config import Settings
+    from playlist_garden.providers import ProviderRateLimited, Spotify
+    from playlist_garden.store import Store
+
+    hits = []
+
+    def handler(request):
+        hits.append(request.url.path)
+        return httpx.Response(429, headers={"Retry-After": "83000"})
+
+    async def scenario():
+        store = Store(tmp_path)
+        store.put("token", {"access_token": "t", "expires_at": 9e12, "refresh_token": "r"})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            spotify = Spotify(Settings(spotify_client_id="x"), store, client)
+            for _ in range(3):
+                try:
+                    await spotify.call("GET", "/search")
+                except ProviderRateLimited as exc:
+                    assert exc.retry_after > 80_000
+        assert len(hits) == 1  # the 2nd and 3rd calls were refused locally
+
+    asyncio.run(scenario())
