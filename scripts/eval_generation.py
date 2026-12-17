@@ -138,7 +138,9 @@ async def main():
     ap.add_argument("--count", type=int, default=30)
     ap.add_argument("--custom", default="", help='"Artist A; Artist B:Song 1|Song 2"')
     ap.add_argument("--name", default="custom")
-    ap.add_argument("--keep-cache", action="store_true")
+    ap.add_argument(
+        "--fresh-cache", action="store_true", help="delete the MusicBrainz cache first (cold run)"
+    )
     args = ap.parse_args()
     sets = dict(SETS)
     if args.custom:
@@ -147,7 +149,7 @@ async def main():
     contact = Settings.load().open_data_contact
     path = OUT / "eval_cache.sqlite3"
     OUT.mkdir(parents=True, exist_ok=True)
-    if not args.keep_cache:
+    if args.fresh_cache:
         path.unlink(missing_ok=True)
     cache, limiter = DiskCache(path), RateLimiter(1.05)
     results = []
