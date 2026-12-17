@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -18,13 +19,26 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import Settings
+from .convert import NotAvailable
 from .discovery import Discovery
 from .export import Exporter
+from .generate import generate as open_generate
+from .generate import rescore as open_rescore
 from .matching import recording_key
-from .models import ALGORITHM_VERSION, GenerationRequest, Snapshot, Track
+from .models import (
+    ALGORITHM_VERSION,
+    OPEN_ALGORITHM_VERSION,
+    GenerationRequest,
+    OpenRequest,
+    Snapshot,
+    Track,
+)
+from .open_data import DiskCache, OpenData, RateLimiter
 from .providers import LastFM, ProviderError, Spotify, artist_from, track_from
 from .recommendations import ShortageError, document, select
+from .resolve_inputs import resolve_artist, resolve_song
 from .store import Store
+from .walk import WalkData
 
 ROOT = Path(__file__).parent
 logger = logging.getLogger(__name__)
@@ -41,6 +55,9 @@ def create_app(settings=None):
         app.state.store, app.state.csrf = store, csrf
         app.state.jobs, app.state.tasks = {}, set()
         app.state.mutation_lock = asyncio.Lock()
+        app.state.mb_limiter = RateLimiter(1.05)
+        app.state.disk_cache = DiskCache(settings.data_dir / "musicbrainz_cache.sqlite3")
+        app.state.converter = NotAvailable()
         async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
             app.state.spotify = Spotify(settings, store, client)
             app.state.lastfm = LastFM(settings, client)
@@ -93,6 +110,32 @@ def create_app(settings=None):
                 "This preview has an export in progress or completed. Reproduce it to edit a copy."
             )
 
+    def spotify_block():
+        """When Spotify will be reachable again, if a 429 blocked it. No credentials involved."""
+        block = app.state.store.get("spotify_block") or {}
+        remaining = block.get("until", 0) - time.time()
+        if remaining <= 0:
+            return None
+        return {"until": block["until"], "kind": block.get("kind", ""), "seconds": int(remaining)}
+
+    def open_data():
+        return OpenData(
+            app.state.spotify.client,
+            cache=app.state.disk_cache,
+            contact=settings.open_data_contact,
+            mb_limiter=app.state.mb_limiter,
+        )
+
+    def open_doc(generation_id):
+        doc = get_doc(generation_id)
+        if doc.get("algorithm_version") != OPEN_ALGORITHM_VERSION:
+            raise HTTPException(
+                409,
+                "This generation was made with the earlier Last.fm/Spotify algorithm and cannot "
+                "be re-scored or refreshed. Create a new one.",
+            )
+        return doc
+
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request):
         return templates.TemplateResponse(
@@ -110,6 +153,8 @@ def create_app(settings=None):
             "lastfm_configured": bool(settings.lastfm_api_key),
             "connected": bool(app.state.store.get("token")),
             "algorithm_version": ALGORITHM_VERSION,
+            "open_algorithm_version": OPEN_ALGORITHM_VERSION,
+            "spotify_block": spotify_block(),
         }
 
     @app.post("/api/connect")
@@ -243,6 +288,139 @@ def create_app(settings=None):
             )
         return app.state.jobs[job_id]
 
+    # ---- Spotify-free generation (MusicBrainz + ListenBrainz labs only) -----------------------
+    @app.post("/api/open/resolve")
+    async def open_resolve(payload: dict):
+        query = str(payload.get("query", ""))
+        if not 1 <= len(query.strip()) <= 300:
+            raise HTTPException(422, "Enter an artist name or a Spotify/MusicBrainz link.")
+        return await resolve_artist(open_data(), query)
+
+    @app.post("/api/open/resolve-song")
+    async def open_resolve_song(payload: dict):
+        query = str(payload.get("query", ""))
+        if not 1 <= len(query.strip()) <= 300:
+            raise HTTPException(422, "Enter a song name or a Spotify track link.")
+        return await resolve_song(
+            open_data(),
+            str(payload.get("artist_name", "")),
+            str(payload.get("artist_mbid", "")),
+            query,
+        )
+
+    async def build_open(job_id, spec, have=None, picks=None):
+        job = app.state.jobs[job_id]
+        try:
+            async with asyncio.timeout(900):
+                doc = await open_generate(
+                    open_data(),
+                    spec,
+                    have=have,
+                    picks_cache=picks,
+                    progress=lambda m: job.update(message=m),
+                )
+            app.state.store.save(doc)
+            job.update(status="complete", generation_id=doc["id"], message="Preview ready")
+        except TimeoutError:
+            job.update(status="failed", message="Generation exceeded fifteen minutes. Retry later.")
+        except (ProviderError, ValueError) as exc:
+            job.update(status="failed", message=str(exc))
+        except Exception:
+            logger.exception("Generation failed")
+            job.update(status="failed", message="Generation failed unexpectedly. Check the log.")
+
+    def start_job(spec, have=None, picks=None):
+        if any(j["status"] == "running" for j in app.state.jobs.values()):
+            raise HTTPException(409, "A generation is already running. Wait for it to finish.")
+        job_id = uuid4().hex
+        app.state.jobs[job_id] = {"status": "running", "message": "Starting…"}
+        task = asyncio.create_task(build_open(job_id, spec, have, picks))
+        app.state.tasks.add(task)
+        task.add_done_callback(app.state.tasks.discard)
+        return {"job_id": job_id}
+
+    @app.post("/api/open/generations", status_code=202)
+    async def open_generate_route(spec: OpenRequest):
+        return start_job(spec)
+
+    @app.post("/api/open/generations/{generation_id}/refresh", status_code=202)
+    async def open_refresh(generation_id: str, spec: OpenRequest | None = None):
+        """Network path: reuse the snapshot and fetch only what the new settings are missing."""
+        doc = open_doc(generation_id)
+        spec = spec or OpenRequest.model_validate(doc["request"])
+        return start_job(
+            spec,
+            have=WalkData.model_validate(doc["snapshot"]["walk"]),
+            picks=doc["snapshot"]["picks"],
+        )
+
+    @app.post("/api/open/generations/{generation_id}/rescore")
+    async def open_rescore_route(generation_id: str, payload: dict):
+        """Re-rank from the saved snapshot with NO network calls."""
+        doc = open_doc(generation_id)
+        allowed = {
+            "mode",
+            "gamma",
+            "lam",
+            "song_weight",
+            "count",
+            "length_mode",
+            "ordering",
+            "reserve_percent",
+            "include_inputs",
+            "seed",
+            "title",
+        }
+        spec = OpenRequest.model_validate(
+            doc["request"] | {k: v for k, v in payload.items() if k in allowed}
+        )
+        if spec.seeds != OpenRequest.model_validate(doc["request"]).seeds:
+            raise ValueError("Seeds cannot change when re-scoring. Generate a new playlist.")
+        new = await open_rescore(spec, doc["snapshot"])
+        new["reproduced_from"] = generation_id
+        return app.state.store.save(new)
+
+    @app.post("/api/open/generations/{generation_id}/edit")
+    async def open_edit(generation_id: str, payload: dict):
+        async with app.state.mutation_lock:
+            doc = open_doc(generation_id)
+            rows = doc["tracks"]
+            target = next((r for r in rows if r["rank"] == payload.get("rank")), None)
+            if target is None or target["locked"] or target["reserve"]:
+                raise ValueError("Choose an unlocked recommendation to edit.")
+            action = payload.get("action")
+            if action == "replace":
+                spare = next((r for r in rows if r["reserve"]), None)
+                if spare is None:
+                    raise ValueError("No reserves are left to swap in.")
+                position = rows.index(target)
+                rows.remove(spare)
+                spare["reserve"] = False
+                rows[position] = spare  # the next reserve takes the replaced row's place
+            elif action == "remove":
+                if sum(1 for r in rows if not r["reserve"]) == 1:
+                    raise ValueError("Keep at least one song.")
+                rows.remove(target)
+                doc["request"]["count"] = max(1, doc["request"]["count"] - 1)
+            else:
+                raise ValueError("Choose remove or replace.")
+            for rank, row in enumerate(rows, 1):
+                row["rank"] = rank
+            doc["edited"] = True
+            return app.state.store.save(doc)
+
+    @app.post("/api/open/generations/{generation_id}/convert")
+    async def open_convert(generation_id: str):
+        doc = open_doc(generation_id)
+        block = spotify_block()
+        try:
+            return await app.state.converter.convert(doc, search_cap=settings.spotify_search_cap)
+        except NotImplementedError as exc:
+            suffix = (
+                f" Spotify is also blocked until {block['until']:.0f} (epoch)." if block else ""
+            )
+            raise HTTPException(501, str(exc) + suffix) from None
+
     @app.get("/api/generations")
     async def history():
         return app.state.store.recent()
@@ -365,6 +543,47 @@ def create_app(settings=None):
         doc = get_doc(generation_id)
         if format == "json":
             content, media_type = json.dumps(doc, indent=2), "application/json"
+        elif format == "csv" and doc.get("kind") == "open":
+            stream = io.StringIO()
+            writer = csv.writer(stream)
+            writer.writerow(
+                [
+                    "rank",
+                    "reserve",
+                    "locked",
+                    "artist",
+                    "title",
+                    "recording_mbid",
+                    "artist_mbid",
+                    "source",
+                    "proxy",
+                    "score",
+                    "spotify_id",
+                    "flags",
+                ]
+            )
+
+            def safe(s):
+                return "'" + s if s.startswith(("=", "+", "-", "@")) else s
+
+            for r in doc["tracks"]:
+                writer.writerow(
+                    [
+                        r["rank"],
+                        r["reserve"],
+                        r["locked"],
+                        safe(r["artist"]),
+                        safe(r["title"]),
+                        r["recording_mbid"] or "",
+                        r["artist_mbid"] or "",
+                        r["source"],
+                        safe(r["proxy"]),
+                        r["score"] if r["score"] is not None else "",
+                        r["spotify_id"] or "",
+                        safe("; ".join(r["flags"])),
+                    ]
+                )
+            content, media_type = stream.getvalue(), "text/csv"
         elif format == "csv":
             stream = io.StringIO()
             writer = csv.writer(stream)

@@ -167,12 +167,14 @@ class OpenData:
         labs_slots=4,
         cache: DiskCache | None = None,
         contact: str = "",
+        mb_limiter: "RateLimiter | None" = None,
     ):
         self.client = client
         self.user_agent = USER_AGENT + (f" ( {contact} )" if contact else "")
         self.cache = cache
         self.metrics = metrics or Metrics()
-        self.mb_limiter = RateLimiter(1.05)
+        # Shared across instances in the app so concurrent requests keep to ~1 MB request/second.
+        self.mb_limiter = mb_limiter or RateLimiter(1.05)
         self.labs_slots = asyncio.Semaphore(labs_slots)
         self.memo: dict = {}
 

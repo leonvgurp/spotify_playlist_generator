@@ -63,7 +63,7 @@ class Store:
                 "SELECT document FROM generations ORDER BY rowid DESC LIMIT 30"
             ).fetchall()
         return [
-            {k: d[k] for k in ("id", "created_at", "request", "status")}
+            {k: d.get(k) for k in ("id", "created_at", "request", "status", "kind")}
             for (raw,) in rows
             if (d := json.loads(raw))
         ]
