@@ -355,3 +355,25 @@ def test_merging_many_artists_uses_one_batched_lookup_per_kind():
     merged = run(picker.merge_many(items))
     assert len(merged) == 10 and all(len(v) == 4 for v in merged.values())
     assert data.canon_calls == 1 and data.spotify_calls == 1  # 40 recordings, one call each
+
+
+def test_candidate_source_auto_follows_the_token_and_is_recorded_in_the_snapshot():
+    from test_generate import FakeData as World
+
+    from playlist_garden.generate import generate, resolve_candidate_source
+    from playlist_garden.models import OpenRequest, SeedInput
+
+    on, off = pop_for(ok), pop_for(ok, token="")
+    assert OpenRequest(seeds=[SeedInput(name="x")]).candidate_source == "auto"
+    assert resolve_candidate_source("auto", on) == "listenbrainz"
+    assert resolve_candidate_source("auto", off) == "musicbrainz"
+    assert resolve_candidate_source("auto", None) == "musicbrainz"
+    assert resolve_candidate_source("musicbrainz", on) == "musicbrainz"
+    assert resolve_candidate_source("listenbrainz", off) == "musicbrainz"  # cannot, so it says so
+
+    request = OpenRequest(seeds=[SeedInput(name="Seed Band")], mode="within", count=4)
+    doc = run(generate(World(), request, popularity=None))
+    assert doc["snapshot"]["candidate_source"] == "musicbrainz"
+    forced = request.model_copy(update={"candidate_source": "listenbrainz"})
+    doc = run(generate(World(), forced, popularity=off))
+    assert any("unavailable" in n for n in doc["snapshot"]["notices"])

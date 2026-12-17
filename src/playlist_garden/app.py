@@ -396,6 +396,7 @@ def create_app(settings=None):
             "title",
             "own_songs",
             "discount",
+            "candidate_source",
         }
         spec = OpenRequest.model_validate(
             doc["request"] | {k: v for k, v in payload.items() if k in allowed}
@@ -403,6 +404,11 @@ def create_app(settings=None):
         if spec.seeds != OpenRequest.model_validate(doc["request"]).seeds:
             raise ValueError("Seeds cannot change when re-scoring. Generate a new playlist.")
         new = await open_rescore(spec, doc["snapshot"])
+        if spec.candidate_source != doc["request"].get("candidate_source", "auto"):
+            new["snapshot"]["notices"].append(
+                "Candidate source changes take effect on Refresh; this re-score reused the saved "
+                "recordings."
+            )
         new["reproduced_from"] = generation_id
         return app.state.store.save(new)
 
@@ -584,6 +590,7 @@ def create_app(settings=None):
                     "source",
                     "proxy",
                     "score",
+                    "listens",
                     "spotify_id",
                     "flags",
                 ]
@@ -605,6 +612,7 @@ def create_app(settings=None):
                         r["source"],
                         safe(r["proxy"]),
                         r["score"] if r["score"] is not None else "",
+                        r.get("listens") or "",
                         r["spotify_id"] or "",
                         safe("; ".join(r["flags"])),
                     ]

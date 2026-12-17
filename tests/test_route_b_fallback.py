@@ -9,11 +9,10 @@ ARTIST, NAME = "A1", "Band"
 class Data:
     """MusicBrainz singles for one artist; acr-lookup knows only some titles."""
 
-    def __init__(self, singles, acr_known, search_rows=None, canon_artists=None):
+    def __init__(self, singles, acr_known, canon_artists=None):
         self.singles, self.acr_known = singles, set(acr_known)
-        self.search_rows = search_rows or {}
         self.canon_artists = canon_artists if canon_artists is not None else [ARTIST]
-        self.acr_batches, self.searches = [], []
+        self.acr_batches = []
 
     async def mb(self, path, **params):
         groups = [
@@ -29,10 +28,6 @@ class Data:
             else None
             for _, t in pairs
         ]
-
-    async def recording_search(self, query):
-        self.searches.append(query)
-        return self.search_rows.get(query, [])
 
     async def canonical_rows(self, mbids):
         return [
@@ -95,35 +90,10 @@ def test_without_the_fallback_the_old_behaviour_is_kept_and_counted_as_misses():
     )
 
 
-def row(artist, title, mbid):
-    return {"artist_credit_name": artist, "recording_name": title, "recording_mbid": mbid}
+def test_unmatched_singles_are_counted_not_guessed_and_recording_search_is_gone():
+    from playlist_garden.open_data import OpenData
 
-
-def test_recording_search_rescues_only_when_credit_title_and_canonical_artist_all_match():
-    rows = {
-        f"{NAME} Good": [
-            row("Somebody Else", "Good", "x1"),  # a cover credited to someone else
-            row(NAME, "Good (Live)", "x2"),  # an alternate version
-            row(NAME, "Good", "rec-good"),
-        ],  # the match
-        f"{NAME} Other Song": [row(NAME, "A Different Song", "x3")],  # title does not match
-    }
-    data = Data(["Good", "Other Song", "Known"], ["Known"], rows)
+    data = Data(["One", "Two", "Three"], ["One"])
     funnel, titles = prepare(data)
-    assert sorted(titles) == ["Good", "Known"]
-    assert funnel.counts["single:search_rescued"] == 1
-    assert funnel.dropped["single:no_acr_match"] == 1  # "Other Song" stays a miss
-    assert len(data.searches) == 2
-
-
-def test_a_search_hit_is_rejected_when_the_canonical_recording_belongs_to_another_artist():
-    rows = {f"{NAME} Good": [row(NAME, "Good", "rec-good")]}
-    data = Data(["Good"], [], rows, canon_artists=["SOMEONE-ELSE"])
-    funnel, titles = prepare(data)
-    assert titles == [] and funnel.dropped["single:search_artist_unverified"] == 1
-
-
-def test_no_search_is_made_when_acr_already_matched_everything():
-    data = Data(["One", "Two"], ["One", "Two"])
-    funnel, titles = prepare(data)
-    assert sorted(titles) == ["One", "Two"] and data.searches == []
+    assert titles == ["One"] and funnel.dropped["single:no_acr_match"] == 2
+    assert not hasattr(data, "recording_search") and not hasattr(OpenData, "recording_search")

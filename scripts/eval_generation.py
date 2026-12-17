@@ -53,7 +53,7 @@ SETS = {
 
 
 async def run_one(
-    client, cache, limiter, contact, name, mode, seed_list, count, source="musicbrainz", token=""
+    client, cache, limiter, contact, name, mode, seed_list, count, source="auto", token=""
 ):
     metrics = Metrics()
     data = OpenData(client, metrics, cache=cache, contact=contact, mb_limiter=limiter)
@@ -71,7 +71,8 @@ async def run_one(
     summary = metrics.summary()
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{name.replace(' ', '_')}-{mode}.json").write_text(json.dumps(doc, indent=1))
-    show(name, mode, wall, summary, cache.hit_rates(), doc)
+    lines = await input_song_lines(data, doc) if doc["snapshot"]["walk"]["songs"] else []
+    show(name, mode, wall, summary, cache.hit_rates(), doc, lines)
     return {
         "set": name,
         "mode": mode,
@@ -82,7 +83,7 @@ async def run_one(
     }
 
 
-def show(name, mode, wall, summary, hit_rates, doc):
+def show(name, mode, wall, summary, hit_rates, doc, song_lines=()):
     c = doc["snapshot"]["funnel"]["counts"]
     seeds_ = doc["snapshot"]["walk"]["seeds"]
     print(f"\n### {name} / {mode}   wall {wall:.1f}s   status {doc['status']}")
@@ -129,14 +130,60 @@ def show(name, mode, wall, summary, hit_rates, doc):
             "  no confident picks for:",
             [u["artist"] for u in doc["snapshot"]["funnel"]["no_confident_picks"]],
         )
-    print(f"  {'#':>3} {'artist':26s} {'title':38s} source / flags")
+    snap = doc["snapshot"]
+    print(f"  candidate source resolved to: {snap.get('candidate_source')}")
+    for note in snap.get("notices", []):
+        print(f"  NOTICE: {note}")
+    for line in song_lines:
+        print(line)
+    seed_mbids = {s["mbid"] for s in seeds_.values() if s["mbid"]}
+    names = {
+        "similar-recording": "neighbour recording",
+        "listenbrainz-popularity": "ListenBrainz listens",
+        "single": "MusicBrainz single",
+        "seed song": "your input song",
+    }
+    print(f"\n  {'#':>3} {'artist':24s} {'title':36s} {'source':22s} spotify  flags / notes")
     for r in doc["tracks"]:
-        tag = "RESERVE " if r["reserve"] else ("LOCKED  " if r["locked"] else "")
-        flags = ("; ".join(r["flags"])).replace("low_confidence: no popularity signal", "LOW-CONF")
-        sp = " [labs:spotify]" if r["spotify_id"] else ""
+        tag = "RESERVE " if r["reserve"] else ("LOCKED " if r["locked"] else "")
+        flags = [f.replace("low_confidence: no popularity signal", "LOW-CONF") for f in r["flags"]]
+        if r["artist_mbid"] in seed_mbids and not r["locked"]:
+            flags.append("SEED ARTIST'S OWN SONG")
+        source = names.get(r["source"], r["source"])
+        if r.get("listens"):
+            source += f" ({r['listens']:,})"
+        proxy = (r["proxy"] or "").split(":")[0] if r["source"] != "seed song" else ""
         print(
-            f"  {r['rank']:>3} {r['artist'][:26]:26s} {r['title'][:38]:38s} {tag}{r['source']}{sp} {flags}"
+            f"  {r['rank']:>3} {r['artist'][:24]:24s} {r['title'][:36]:36s} {source:22s} "
+            f"{'labs: yes' if r['spotify_id'] else 'labs: no ':9s} {tag}{'; '.join(flags)}"
+            + (f"  [{proxy}]" if proxy else "")
         )
+
+
+async def input_song_lines(data, doc):
+    """For set 1: was each input song found in MusicBrainz, and if not, what did labs return?"""
+    walk = doc["snapshot"]["walk"]
+    out = ["  input songs:"]
+    for song in walk["songs"].values():
+        artist = walk["seeds"].get(song["seed_key"], {}).get("name", "?")
+        if song["mbid"]:
+            out.append(
+                f"    FOUND      {artist}: {song['title']!r} -> {song['mbid']}"
+                f" ({len(song['neighbours'])} neighbour recordings)"
+            )
+            continue
+        (row,) = await data.acr_lookup([(artist, song["title"])])
+        if not row:
+            why = "labs acr-lookup returned nothing"
+        else:
+            why = (
+                f"labs matched {row.get('artist_credit_name')!r} / {row.get('recording_name')!r}, "
+                "which does not match the artist or the title"
+            )
+        out.append(
+            f"    NOT FOUND  {artist}: {song['title']!r}: {why} (kept locked, left out of the song average)"
+        )
+    return out
 
 
 async def main():
@@ -146,9 +193,10 @@ async def main():
     ap.add_argument("--count", type=int, default=30)
     ap.add_argument(
         "--candidate-source",
-        default="musicbrainz",
-        choices=["musicbrainz", "listenbrainz"],
-        help="where per-artist candidate recordings come from (listenbrainz needs the token)",
+        default="auto",
+        choices=["auto", "musicbrainz", "listenbrainz"],
+        help="auto = ListenBrainz listens when the token is set, MusicBrainz singles per artist "
+        "where listens are thin (the app default)",
     )
     ap.add_argument("--cache", default="", help="MusicBrainz cache file (default: the shared one)")
     ap.add_argument("--custom", default="", help='"Artist A; Artist B:Song 1|Song 2"')
@@ -164,9 +212,13 @@ async def main():
     settings = Settings.load()
     contact = settings.open_data_contact
     # the token is used ONLY for the ListenBrainz client; it is never printed or stored
-    token = settings.listenbrainz_token if args.candidate_source == "listenbrainz" else ""
+    token = settings.listenbrainz_token if args.candidate_source != "musicbrainz" else ""
     if args.candidate_source == "listenbrainz" and not token:
         raise SystemExit("LISTENBRAINZ_TOKEN is not set.")
+    print(
+        f"candidate_source={args.candidate_source}; ListenBrainz token: "
+        f"{'present, length ' + str(len(settings.listenbrainz_token)) if settings.listenbrainz_token else 'absent'}"
+    )
     path = Path(args.cache) if args.cache else OUT / "eval_cache.sqlite3"
     OUT.mkdir(parents=True, exist_ok=True)
     if args.fresh_cache:

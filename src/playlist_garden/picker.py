@@ -35,7 +35,6 @@ NON_SONG = re.compile(
     r"|promo(?:tional)?\s+(?:single|cd|only))\b",
     re.I,
 )
-MAX_SEARCHES = 30  # labs recording-search calls per chunk of artists
 
 
 def is_non_song(title):
@@ -137,7 +136,7 @@ class RecordingPicker:
         fallback=True,
     ):
         self.data, self.funnel, self.per_artist = data, funnel, per_artist
-        self.fallback = fallback  # double-A split, non-song skip and recording-search rescue
+        self.fallback = fallback  # double-A split and non-song skip
         self.popularity = popularity  # optional ListenBrainzPopularity
         self.source = source  # "listenbrainz" makes listens the candidate source (experiment)
         self.cache: dict[str, list[PickRow]] = {}
@@ -251,9 +250,8 @@ class RecordingPicker:
 
         1. batched labs acr-lookup on the single's title;
         2. (fallback) non-song titles are skipped and "A / B" double A-sides are split, both halves
-           going into the SAME batch;
-        3. (fallback) what is still unmatched is tried with labs recording-search, accepted only if
-           the credit and title match AND the canonical recording lists this artist."""
+           going into the SAME batch. labs recording-search was tried and removed: it rescued only
+           3 of 51 and 5 of 94 attempts."""
         cands = []  # (artist mbid, name, title, group, was split)
         for m, n in need_singles:
             for g in windows[m]:
@@ -284,50 +282,9 @@ class RecordingPicker:
                     else ("acr_title_mismatch")
                 )
                 pending.append((m, n, title, g, reason))
-        rescued = await self.search_rescue(pending) if self.fallback and pending else {}
-        for key, (m, n, title, g, reason) in enumerate(pending):
-            if key in rescued:
-                singles.setdefault(m, []).append(({**g, "title": title}, rescued[key], n))
-                self.funnel.counts["single:search_rescued"] += 1
-            else:
-                self.funnel.dropped["single:" + reason] += 1
+        for _, _, _, _, reason in pending:
+            self.funnel.dropped["single:" + reason] += 1
         return singles
-
-    async def search_rescue(self, pending):
-        """labs recording-search for the remainder. Returns {index in pending: recording mbid}."""
-        todo = pending[:MAX_SEARCHES]
-        self.funnel.counts["single:search_attempts"] += len(todo)
-        sem = asyncio.Semaphore(3)
-
-        async def one(m, n, title):
-            async with sem:
-                try:
-                    return await self.data.recording_search(f"{n} {title}")
-                except ProviderError:
-                    return []
-
-        found = await asyncio.gather(*(one(m, n, t) for m, n, t, _, _ in todo))
-        accepted = {}
-        for idx, ((m, n, title, _, _), rows) in enumerate(zip(todo, found)):
-            for r in rows:
-                if (
-                    normalized(r.get("artist_credit_name", "")) == normalized(n)
-                    and title_key(r.get("recording_name", "")) == title_key(title)
-                    and not alternate_edit(r.get("recording_name", ""))
-                ):
-                    accepted[idx] = r["recording_mbid"]
-                    break
-        if not accepted:
-            return {}
-        canon = await self.data.canonical_rows(list(accepted.values()))
-        out = {}
-        for (idx, _), c in zip(accepted.items(), canon):
-            m = todo[idx][0]
-            if m in (c.get("artist_credit_mbids") or []):  # the credit must be THIS artist
-                out[idx] = c["canonical_recording_mbid"]
-            else:
-                self.funnel.dropped["single:search_artist_unverified"] += 1
-        return out
 
     async def prepare(self, artists, walk):
         """Fill self.cache for a chunk of [(mbid, name)] with ordered candidate recordings."""

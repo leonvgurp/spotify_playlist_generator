@@ -15,6 +15,14 @@ from .scoring import params_for, rank_slots, relevance_ex, shortlist, tag_vector
 from .walk import BeamWalk, WalkData
 
 
+def resolve_candidate_source(setting, popularity):
+    """auto -> listens when a token is configured and usable, else MusicBrainz singles."""
+    usable = popularity is not None and popularity.enabled
+    if setting == "musicbrainz":
+        return "musicbrainz"
+    return "listenbrainz" if usable else "musicbrainz"
+
+
 def locked_rows(request: OpenRequest, walk: WalkData):
     rows = []
     for seed in request.seeds:
@@ -31,6 +39,7 @@ def locked_rows(request: OpenRequest, walk: WalkData):
                     "source": "seed song",
                     "proxy": "",
                     "score": None,
+                    "listens": 0,
                     "spotify_id": song.spotify_id or None,
                     "flags": flags,
                     "locked": True,
@@ -131,7 +140,11 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
     if not offline:
         # ListenBrainz listens (when a token is set) re-rank the FINAL selected artists only.
         chosen = await picker.refine(chosen)
-    funnel.notices = res.notes + (picker.popularity.notes if picker.popularity else [])
+    funnel.notices = (
+        getattr(funnel, "pre_notes", [])
+        + res.notes
+        + (picker.popularity.notes if picker.popularity else [])
+    )
     return params, locked, add, reserves, chosen
 
 
@@ -148,6 +161,7 @@ def _rows(locked, chosen, add, request):
                 "source": pick.source,
                 "proxy": pick.proxy,
                 "score": round(score, 4),
+                "listens": pick.listens,
                 "spotify_id": pick.spotify_id,
                 "flags": pick.flags,
                 "locked": False,
@@ -183,6 +197,7 @@ def _document(request, walk, picker, funnel, rows, add, locked, status, message=
                 "captured_at": walk.captured_at,
             },
             "proxy": PROXY_LABEL,
+            "candidate_source": getattr(funnel, "candidate_source", "musicbrainz"),
             "warnings": [message] if message else [],
             "notices": getattr(funnel, "notices", []),
         },
@@ -225,7 +240,7 @@ async def generate(
     progress=None,
     picks_cache=None,
     popularity=None,
-    candidate_source="musicbrainz",
+    candidate_source=None,
 ):
     """Network path (MusicBrainz + labs). `have` and `picks_cache` come from an earlier snapshot."""
     say = progress or (lambda m: None)
@@ -234,13 +249,21 @@ async def generate(
     if not any(i.mbid for i in walk.seeds.values()):
         raise ValueError("None of your artists could be found in MusicBrainz. Check the spelling.")
     funnel = Funnel()
+    source = resolve_candidate_source(candidate_source or request.candidate_source, popularity)
     picker = RecordingPicker(
         data,
         funnel,
         per_artist=params_for(request).per_artist,
         popularity=popularity,
-        source=candidate_source,
+        source=source,
     )
+    funnel.candidate_source = source
+    funnel.pre_notes = []
+    if (candidate_source or request.candidate_source) == "listenbrainz" and source == "musicbrainz":
+        funnel.pre_notes.append(
+            "ListenBrainz listens are unavailable (no token or it was rejected), so MusicBrainz "
+            "singles were used."
+        )
     picker.cache = {a: [PickRow(**p) for p in ps] for a, ps in (picks_cache or {}).items()}
     say("Ranking artists and choosing recordings…")
     params, locked, add, reserves, chosen = await _rank_and_pick(

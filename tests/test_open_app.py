@@ -220,3 +220,19 @@ def test_discount_and_own_songs_are_rescore_settings(client, monkeypatch):
     )
     bad = client.post(f"/api/open/generations/{doc['id']}/rescore", json={"discount": "cube"})
     assert bad.status_code == 422
+
+
+def test_candidate_source_csv_listens_column_and_rescore_notice(client):
+    doc = make(client, mode="within", count=6)
+    assert doc["request"]["candidate_source"] == "auto"
+    assert doc["snapshot"]["candidate_source"] == "musicbrainz"  # no token in this test app
+    header = client.get(f"/api/generations/{doc['id']}/download/csv").text.splitlines()[0]
+    assert "listens" in header.split(",") and "source" in header.split(",")
+
+    new = client.post(
+        f"/api/open/generations/{doc['id']}/rescore", json={"candidate_source": "musicbrainz"}
+    ).json()
+    assert new["request"]["candidate_source"] == "musicbrainz"
+    assert any("take effect on Refresh" in n for n in new["snapshot"]["notices"])
+    same = client.post(f"/api/open/generations/{doc['id']}/rescore", json={}).json()
+    assert not any("take effect on Refresh" in n for n in same["snapshot"]["notices"])

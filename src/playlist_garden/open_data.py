@@ -367,9 +367,3 @@ class OpenData:
 
     async def artist_tags(self, mbids):
         return {m: c["tags"] for m, c in (await self.artist_cards(mbids)).items()}
-
-    async def recording_search(self, query):
-        """labs fuzzy title search ("artist title"). Returns candidate rows; it mixes in covers,
-        mashups and other artists' recordings, so callers must check credit and title."""
-        rows = await self.labs_get("recording-search", query=query)
-        return rows if isinstance(rows, list) else []
