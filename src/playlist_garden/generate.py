@@ -81,7 +81,11 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
         rel = relevance(walk, params)
     funnel.counts["artists_reached"] = len(walk.hops)
     funnel.counts["artists_scored"] = len(rel)
-    tag_vecs = {a: tag_vector(t) for a, t in walk.tags.items()}
+    if params.lam:
+        # Diversity needs tag data, which was fetched for the shortlist only. Ranking slots over
+        # untagged artists would reward having no data, so restrict to the tagged ones.
+        rel = {a: v for a, v in rel.items() if walk.tags.get(a)}
+    tag_vecs = {a: tag_vector(t) for a, t in walk.tags.items() if t}
     names = {a: walk.names.get(a, "") for a in rel}
     for a in [a for a in rel if not names[a]]:
         funnel.dropped["artist:no_name"] += 1

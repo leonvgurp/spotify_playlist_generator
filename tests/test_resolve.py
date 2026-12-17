@@ -153,3 +153,10 @@ def test_remaster_is_not_an_alternate_but_live_still_is():
         "duration_mismatch"
     )
     assert verify_track(trk(3, "Song - Live in Paris"), "Band", "Song") == "alternate_version"
+
+
+def test_titles_match_across_hyphens_and_spacing():
+    from playlist_garden.matching import title_key
+
+    assert title_key("Hyperballad") == title_key("Hyper‐Ballad") == title_key("Hyper Ballad")
+    assert title_key("Song (feat. X)") == title_key("Song")

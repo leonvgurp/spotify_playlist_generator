@@ -76,7 +76,8 @@ def title_key(title):
     'Song (feat. X)' and 'Song - Remastered 2011' both become 'song'. Whether such a version is
     acceptable is decided separately by `alternate_version`."""
     title = DASH_MARKER.sub("", title)
-    return normalized(re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", title))
+    # Spaces are dropped so "Hyperballad" equals MusicBrainz's hyphenated "Hyper-Ballad".
+    return normalized(re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", title)).replace(" ", "")
 
 
 def candidate_problem(track, artist):

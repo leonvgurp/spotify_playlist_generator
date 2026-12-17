@@ -98,3 +98,10 @@ def test_second_pass_slots_continue_from_taken_counts():
     rel = {"a": 1.0, "b": 0.5}
     more = rank_slots(rel, {}, 0.05, 0.0, 2, 2, already={"a": 1, "b": 1}, skip={("a", 0), ("b", 0)})
     assert [(a, k) for a, k, _ in more] == [("a", 1), ("b", 1)]
+
+
+def test_untagged_artists_are_not_rewarded_for_having_no_data():
+    rel = {"known": 1.0, "other": 0.9, "ghost": 0.2}
+    tags = {"known": tag_vector(["rock"]), "other": tag_vector(["rock"])}  # ghost has no tags
+    slots = rank_slots(rel, tags, 0.0, 0.5, 1, 3)
+    assert slots[0][0] == "known" and slots[-1][0] == "ghost"  # not promoted by missing tags

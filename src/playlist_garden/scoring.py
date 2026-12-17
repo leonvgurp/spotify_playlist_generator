@@ -150,7 +150,11 @@ def rank_slots(
             if k:
                 score -= lam  # another track by a chosen artist is maximally "similar" to itself
             elif lam and chosen:
-                score -= lam * max(cosine(tag_vecs.get(a, {}), tag_vecs.get(c, {})) for c in chosen)
+                mine = tag_vecs.get(a)
+                # An artist with no tag data cannot be diversified; give it a neutral penalty
+                # instead of "perfectly different", which would let tagless artists win.
+                sim = 0.5 if not mine else max(cosine(mine, tag_vecs.get(c, {})) for c in chosen)
+                score -= lam * sim
             if best is None or (score, -tiebreak[a]) > (best_score, -tiebreak[best]):
                 best, best_score = a, score
         if best is None:
