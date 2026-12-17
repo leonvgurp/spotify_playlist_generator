@@ -184,3 +184,27 @@ def test_refresh_with_a_deeper_mode_fetches_only_missing_hops():
 def test_too_small_a_total_is_a_clear_error():
     with pytest.raises(ValueError, match="above 1"):
         target_counts(request(count=1, length_mode="total"), 1)
+
+
+def test_own_songs_off_limited_and_all():
+    def seed_rows(**kw):
+        _, doc = run(request(mode="within", count=6, length_mode="add", **kw))
+        rows = [r for r in doc["tracks"] if not r["reserve"] and not r["locked"]]
+        return sum(r["artist_mbid"] == "S" for r in rows), len(rows)
+
+    off, n_off = seed_rows(own_songs="off")
+    limited, n_lim = seed_rows(own_songs="limited")
+    every, n_all = seed_rows(own_songs="all")
+    assert off == 0 and n_off == 6
+    assert limited <= 2 < every <= 3  # cap ceil(6 / 3) = 2; per-artist limit stays 3
+    assert n_lim == n_all == 6
+
+
+def test_own_songs_is_a_rescore_setting():
+    _, doc = run(request(mode="within", count=6, length_mode="add", own_songs="all"))
+    again = asyncio.run(
+        rescore(
+            request(mode="within", count=6, length_mode="add", own_songs="off"), doc["snapshot"]
+        )
+    )
+    assert not any(r["artist_mbid"] == "S" for r in again["tracks"] if not r["locked"])

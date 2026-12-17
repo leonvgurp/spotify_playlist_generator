@@ -10,6 +10,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 RRF_K = 60
+OUTSIDE_BETA = 0.5  # degree discount: 0.5 = 1/sqrt(in-degree), 1.0 = 1/in-degree
+OUTSIDE_FLOOR = 0.15  # coherence gate: minimum tag cosine to the seed
+OUTSIDE_TOP_K = 60  # per-seed candidates whose tags are fetched so the gate can judge them
 
 
 # --- generic helpers -----------------------------------------------------------------------------
@@ -232,6 +235,8 @@ def params_for(request) -> Params:
         seed=request.seed,
         own_songs=getattr(request, "own_songs", "limited"),
         outside_method=getattr(request, "outside_method", "per_seed"),
+        beta=OUTSIDE_BETA,
+        floor=OUTSIDE_FLOOR,
     )
 
 
@@ -344,7 +349,7 @@ def seed_spread(walk):
     return sum(pairs) / len(pairs) if pairs else None
 
 
-def outside_per_seed(walk, params, add=0, top_k=40):
+def outside_per_seed(walk, params, add=0, top_k=None):
     """Mode c, one seed at a time, then merged.
 
     For each seed: random walk with restart from its own profile (artist plus songs), excluding
@@ -352,6 +357,7 @@ def outside_per_seed(walk, params, add=0, top_k=40):
     THAT seed (untagged artists are kept with a neutral penalty, never dropped); fuse the
     discounted-walk ranking with the seed's own tag ranking by reciprocal rank. The per-seed
     lists are merged by reciprocal rank, and each seed is guaranteed ~add / (2k) slots."""
+    top_k = top_k or OUTSIDE_TOP_K
     seeds = usable_seeds(walk)
     excluded = {i.mbid for i in seeds} | direct_neighbours(walk)
     deg = in_degree(walk.neighbours)

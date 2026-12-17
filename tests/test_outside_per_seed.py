@@ -2,7 +2,7 @@ import dataclasses
 
 from test_scoring import params, world
 
-from playlist_garden.scoring import in_degree, outside_per_seed, rank_slots, relevance_ex
+from playlist_garden.scoring import outside_per_seed, rank_slots, relevance_ex
 
 # Two unrelated seeds. Each has direct neighbours (excluded) that lead to its own far artists.
 GRAPH = {

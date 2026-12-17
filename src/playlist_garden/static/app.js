@@ -47,6 +47,7 @@ const PRESETS = {
 };
 function controls() {
   const preset = PRESETS[$("mode").value];
+  $("own-songs-row").hidden = $("mode").value === "outside"; // out of network skips your artists
   $("mode-help").textContent = preset.help;
   $("mix-controls").hidden = !$("custom-mix").checked;
   $("mix-help").textContent = $("custom-mix").checked
@@ -67,7 +68,7 @@ function controls() {
     ? "Your selected songs stay locked in the list."
     : "Input songs guide the search but get no guaranteed place.";
 }
-for (const id of ["mode", "custom-mix", "gamma", "lam", "song-weight", "length-mode", "include"])
+for (const id of ["mode", "own-songs", "custom-mix", "gamma", "lam", "song-weight", "length-mode", "include"])
   $(id).addEventListener("input", controls);
 
 function settings() {
@@ -83,6 +84,7 @@ function settings() {
     lam: $("custom-mix").checked ? Number($("lam").value) / 100 : null,
     reserve_percent: Number($("reserve").value),
     include_inputs: $("include").checked,
+    own_songs: $("own-songs").value,
     ordering: $("ordering").value,
     seed: Number($("seed").value),
   };
@@ -235,6 +237,7 @@ function fillSettings(spec) {
   if (spec.lam !== null) $("lam").value = Math.round(spec.lam * 100);
   $("reserve").value = spec.reserve_percent;
   $("include").checked = spec.include_inputs;
+  $("own-songs").value = spec.own_songs || "limited";
   $("ordering").value = spec.ordering;
   $("seed").value = spec.seed;
   controls();
@@ -297,6 +300,7 @@ function renderPreview(doc) {
     else if (s.fallback === "tags")
       notes.push(`${s.name}: no similarity data, so tag matches stand in for it.`);
   }
+  for (const n of snap.notices || []) notes.push(n);
   const unpicked = snap.funnel.no_confident_picks || [];
   if (unpicked.length)
     notes.push(`No confident picks for: ${unpicked.map((u) => u.artist).join(", ")}.`);
