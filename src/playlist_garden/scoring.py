@@ -124,7 +124,9 @@ MODES = {
 }
 
 
-def rank_slots(relevance, tag_vecs, gamma, lam, per_artist, limit, seed=42, skip=None):
+def rank_slots(
+    relevance, tag_vecs, gamma, lam, per_artist, limit, seed=42, skip=None, already=None
+):
     """Greedy MMR ordering of (artist, k) track slots.
 
     effective(c) = (1 - lam) * rel(c) * gamma**k_c  -  lam * max cosine(tags(c), tags(chosen))
@@ -135,8 +137,8 @@ def rank_slots(relevance, tag_vecs, gamma, lam, per_artist, limit, seed=42, skip
     order = sorted(relevance)
     rng.shuffle(order)
     tiebreak = {a: i for i, a in enumerate(order)}
-    taken = defaultdict(int)
-    chosen, slots = [], []
+    taken = defaultdict(int, already or {})  # slots an artist already holds (second passes)
+    chosen, slots = [a for a, k in (already or {}).items() if k], []
     skip = set(skip or ())
     while len(slots) < limit:
         best, best_score = None, None
