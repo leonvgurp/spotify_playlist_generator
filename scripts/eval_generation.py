@@ -18,9 +18,9 @@ import httpx
 
 from playlist_garden.config import Settings
 from playlist_garden.generate import generate
+from playlist_garden.lbapi import LBApi
 from playlist_garden.models import OpenRequest, SeedInput, SongInput
 from playlist_garden.open_data import DiskCache, Metrics, OpenData, RateLimiter
-from playlist_garden.lbapi import LBApi
 from playlist_garden.popularity import ListenBrainzPopularity
 
 OUT = Path("data/benchmark/eval")
