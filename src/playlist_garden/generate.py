@@ -11,8 +11,14 @@ import random
 from .matching import normalized, title_key
 from .models import OPEN_ALGORITHM_VERSION, OpenRequest
 from .picker import PROXY_LABEL, Funnel, PickRow, RecordingPicker
-from .scoring import params_for, rank_slots, relevance_ex, shortlist, tag_vector
-from .walk import BeamWalk, WalkData
+from .scoring import (
+    params_for,
+    rank_slots,
+    relevance_ex,
+    shortlist,
+    tag_vector,
+)
+from .walk import BeamWalk, WalkData, fuse_seed_lists
 
 
 def resolve_candidate_source(setting, popularity):
@@ -78,6 +84,8 @@ def _ordered(rows, request):
 
 async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=None):
     params = params_for(request)
+    # Source choices and weights re-fuse the saved per-source lists, so they work offline too.
+    fuse_seed_lists(walk, request.sources, request.source_weights)
     locked = locked_rows(request, walk) if request.include_inputs else []
     add, reserves = target_counts(request, len(locked))
     total = add + reserves
@@ -88,6 +96,12 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
         # Tags (and names) only for the shortlist that needs a tag distance, one MB call per 25.
         wanted = res.shortlist + shortlist(res.rel, max(60, total * 2))
         await BeamWalk(data).fetch_tags(wanted, walk)
+        # Scored artists that no similarity list happened to name: batched artist cards (one MB
+        # call per 25), best-ranked first, before the ones without a name are dropped.
+        unnamed = [a for a in shortlist(res.rel, 1000) if not walk.names.get(a)][:100]
+        if unnamed:
+            funnel.counts["names_fetched"] = len(unnamed)
+            await BeamWalk(data).add_cards(unnamed, walk)
         res = relevance_ex(walk, params, add)
     rel = res.rel
     funnel.attribution = (res.shares, res.evidence)
@@ -149,6 +163,9 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
     return params, locked, add, reserves, chosen
 
 
+TAG_LABELS = {"tags", "tag-radio", "mb-tags"}
+
+
 def attribution(walk, funnel, artist_mbid):
     """Per-row support: which seeds (with their share of the score) and which data sources."""
     shares, evidence = getattr(funnel, "attribution", ({}, {}))
@@ -173,13 +190,25 @@ def contribution_table(walk, rows):
     picked = [r for r in rows if not r["locked"]]
     for info in walk.seeds.values():
         songs = [
-            {"title": s.title, "found": bool(s.mbid), "neighbour_recordings": len(s.neighbours)}
+            {
+                "title": s.title,
+                "found": bool(s.mbid),
+                "neighbour_recordings": len(s.neighbours),
+                "via": sorted({v for n in s.neighbours for v in n.via}),
+                "choice": s.choice,
+                "listens": s.listens,
+                "listeners": s.listeners,
+                "note": s.note,
+            }
             for s in walk.songs.values()
             if s.seed_key == info.key
         ]
         mine = [r for r in picked if info.name in r.get("supported_by_seeds", [])]
         used = set()
-        if info.mbid and walk.neighbours.get(info.mbid):
+        lists = walk.sources.get(info.mbid or "", {})
+        if lists:
+            used.update(name for name, items in lists.items() if items)
+        elif info.mbid and walk.neighbours.get(info.mbid):
             used.add("tags" if info.fallback == "tags" else "similarity")
         if any(s["neighbour_recordings"] for s in songs):
             used.add("recording-neighbours")
@@ -190,6 +219,10 @@ def contribution_table(walk, rows):
                 "has_similarity": bool(info.mbid) and info.has_similarity,
                 "data_used": sorted(used),
                 "artist_neighbours": len(walk.neighbours.get(info.mbid, [])) if info.mbid else 0,
+                "neighbours_by_source": {
+                    name: len(items)
+                    for name, items in walk.sources.get(info.mbid or "", {}).items()
+                },
                 "songs": songs,
                 "picks_supported": sum(1 for r in mine if not r["reserve"]),
                 "reserves_supported": sum(1 for r in mine if r["reserve"]),
@@ -230,6 +263,10 @@ def _rows(locked, chosen, add, request, walk=None, funnel=None):
                 ),
             }
         )
+    for r in body:
+        labels = set(r.get("supported_by_sources", []))
+        if labels and labels <= TAG_LABELS:
+            r["flags"] = [*r["flags"], "data: tags"]
     selected = _ordered([r for r in body if not r["reserve"]], request)
     reserve = [r for r in body if r["reserve"]]
     rows = locked + selected + reserve
@@ -307,11 +344,19 @@ async def generate(
     picks_cache=None,
     popularity=None,
     candidate_source=None,
+    lb=None,
 ):
     """Network path (MusicBrainz + labs). `have` and `picks_cache` come from an earlier snapshot."""
     say = progress or (lambda m: None)
     say("Resolving your artists and songs…")
-    walk = await BeamWalk(data).run(request.seeds, request.mode, request.beam, have=have)
+    walk = await BeamWalk(data, lb).run(
+        request.seeds,
+        request.mode,
+        request.beam,
+        have=have,
+        sources=request.sources,
+        weights=request.source_weights,
+    )
     if not any(i.mbid for i in walk.seeds.values()):
         raise ValueError("None of your artists could be found in MusicBrainz. Check the spelling.")
     funnel = Funnel()
@@ -335,6 +380,11 @@ async def generate(
     params, locked, add, reserves, chosen = await _rank_and_pick(
         request, walk, picker, data, False, funnel
     )
+    if lb is not None:
+        funnel.notices = funnel.notices + lb.notes
+        for reason, count in lb.events.items():
+            funnel.dropped[f"listenbrainz:{reason}"] += count
+        funnel.counts["listenbrainz_extra_calls"] = sum(lb.calls.values())
     return _finish(request, walk, picker, funnel, locked, chosen, add)
 
 

@@ -10,6 +10,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 RRF_K = 60
+ARTIST_SOURCES = ("similarity", "lb-radio", "tag-radio", "mb-tags")  # names shown to the user
+TAG_SOURCES = ("tag-radio", "mb-tags")
 DISCOUNT_BETA = {"sqrt": 0.5, "inverse": 1.0}  # divide by in-degree ** beta
 OUTSIDE_FLOOR = 0.15  # coherence gate: minimum tag cosine to the seed
 OUTSIDE_TOP_K = 60  # per-seed candidates whose tags are fetched so the gate can judge them
@@ -34,6 +36,22 @@ def rrf(rankings, k=RRF_K):
         ordered = sorted(scores, key=lambda i: (-scores[i], i))
         for rank, item in enumerate(ordered, 1):
             fused[item] += 1.0 / (k + rank)
+    return dict(fused)
+
+
+def rrf_weighted(rankings, weights=None, k=RRF_K):
+    """Reciprocal rank fusion of {source: {id: score}} with per-source weights (default 1).
+
+    Equal scores share a rank (the position of the first in their group), so an unranked set,
+    such as lb-radio's random sample, adds no made-up order."""
+    fused = defaultdict(float)
+    for source, scores in rankings.items():
+        weight = (weights or {}).get(source, 1.0)
+        ordered = sorted(scores, key=lambda i: (-scores[i], i))
+        first = {}
+        for position, item in enumerate(ordered, 1):
+            first.setdefault(scores[item], position)
+            fused[item] += weight / (k + first[scores[item]])
     return dict(fused)
 
 
@@ -188,6 +206,7 @@ class Params:
     own_songs: str = "limited"
     beta: float = 0.5  # degree discount exponent: 0.5 = 1/sqrt(in-degree), 1.0 = 1/in-degree
     floor: float = 0.15  # coherence gate: tag cosine to the seed must reach this
+    support_bonus: float = 0.0  # small relevance bonus for support from several seeds / sources
 
 
 def params_for(request) -> Params:
@@ -205,6 +224,7 @@ def params_for(request) -> Params:
         own_songs=getattr(request, "own_songs", "limited"),
         beta=DISCOUNT_BETA[getattr(request, "discount", "sqrt")],
         floor=OUTSIDE_FLOOR,
+        support_bonus=getattr(request, "support_bonus", 0.0),
     )
 
 
@@ -274,11 +294,25 @@ def seed_vector(walk, info, params):
     return l2_normalize(rrf([mixed] + ([tag_scores] if tag_scores else [])))
 
 
-def evidence_labels(info, in_graph, in_songs):
-    """Which data supports a candidate for this seed (names shown to the user)."""
+def seed_artist_labels(walk, info):
+    """The artist-level sources that have data for this seed (names shown to the user)."""
+    lists = walk.sources.get(info.mbid)
+    if lists:
+        return [s for s in ARTIST_SOURCES if lists.get(s)]
+    return ["tags" if info.fallback == "tags" else "similarity"]
+
+
+def evidence_labels(walk, info, candidate, in_graph, in_songs):
+    """Which data supports a candidate for this seed. A direct neighbour is credited to the
+    source(s) whose list holds it; a farther hop to all of the seed's artist-level sources."""
     labels = []
     if in_graph:
-        labels.append("tags" if info.fallback == "tags" else "similarity")
+        direct = [
+            s
+            for s, items in walk.sources.get(info.mbid, {}).items()
+            if any(i.mbid == candidate for i in items)
+        ]
+        labels += direct or seed_artist_labels(walk, info)
     if in_songs:
         labels.append("recording-neighbours")
     return labels
@@ -367,7 +401,9 @@ def outside_per_seed(walk, params, add=0, top_k=None):
             if cos is not None:
                 tag_scores[c] = cos
         per_seed[info.mbid] = rrf([kept] + ([tag_scores] if tag_scores else [])) if kept else {}
-        seed_labels[info.mbid] = evidence_labels(info, True, bool(seed_songs(walk, info)))
+        seed_labels[info.mbid] = seed_artist_labels(walk, info) + (
+            ["recording-neighbours"] if seed_songs(walk, info) else []
+        )
     live = {m: s for m, s in per_seed.items() if s}
     notes = []
     spread = seed_spread(walk)
@@ -376,6 +412,7 @@ def outside_per_seed(walk, params, add=0, top_k=None):
             f"Your seeds are far apart (average tag similarity {spread:.2f}). Out-of-network mode "
             "searches around each seed separately and merges the results, so expect variety."
         )
+    notes += seed_notices(walk, seeds, {m for m in per_seed if m not in live})
     if not live:
         return Relevance({}, set(), list(dict.fromkeys(short)), notes)
     fused = rrf(list(live.values()))
@@ -391,7 +428,40 @@ def outside_per_seed(walk, params, add=0, top_k=None):
         total = sum(mine.values())
         shares[c] = {m: v / total for m, v in mine.items()}
         evidence[c] = {m: seed_labels[m] for m in mine}
+    rel = apply_support(rel, shares, evidence, len(seeds), params.support_bonus)
     return Relevance(rel, protected, list(dict.fromkeys(short)), notes, shares, evidence)
+
+
+def seed_notices(walk, seeds, empty):
+    """Visible notes for seeds that had no usable data, or only tags."""
+    notes = []
+    for info in seeds:
+        if info.mbid in empty:
+            notes.append(
+                f"No similarity data for {info.name} in any ListenBrainz source, so it adds little; "
+                "its share of the slots went to the other seeds."
+            )
+        elif info.fallback == "tags":
+            notes.append(
+                f"{info.name} has no similarity data in ListenBrainz; tags stand in "
+                "(rows built on them are labelled data: tags)."
+            )
+    return notes
+
+
+def apply_support(rel, shares, evidence, n_seeds, bonus):
+    """A small multiplier for artists supported by several seeds and several sources (never a
+    filter: nothing is removed, and with bonus 0 nothing changes)."""
+    if not bonus:
+        return rel
+    out = {}
+    for c, v in rel.items():
+        by_seed = shares.get(c) or {}
+        seed_part = (len(by_seed) - 1) / (n_seeds - 1) if n_seeds > 1 else 0.0
+        names = {label for labels in (evidence.get(c) or {}).values() for label in labels}
+        source_part = min(1.0, max(0, len(names) - 1) / 2)
+        out[c] = v * (1 + bonus * (seed_part + source_part) / 2)
+    return out
 
 
 def in_network_attribution(walk, params, seeds):
@@ -399,19 +469,22 @@ def in_network_attribution(walk, params, seeds):
 
     A seed's share is its normalised vector entry over the sum across seeds, so shares add to 1.
     A seed artist's own songs are attributed to that seed alone."""
-    shares, evidence, raw = {}, {}, {}
+    shares, evidence, raw, vectors = {}, {}, {}, {}
     for info in seeds:
         graph, mean, _, _ = seed_parts(walk, info, params)
-        for c, v in seed_vector(walk, info, params).items():
+        vectors[info.mbid] = seed_vector(walk, info, params)
+        for c, v in vectors[info.mbid].items():
             raw.setdefault(c, {})[info.mbid] = v
-            evidence.setdefault(c, {})[info.mbid] = evidence_labels(info, c in graph, c in mean)
+            evidence.setdefault(c, {})[info.mbid] = evidence_labels(
+                walk, info, c, c in graph, c in mean
+            )
     for c, mine in raw.items():
         total = sum(mine.values()) or 1.0
         shares[c] = {m: v / total for m, v in mine.items()}
     for info in seeds:
         shares[info.mbid] = {info.mbid: 1.0}
         evidence[info.mbid] = {info.mbid: ["seed artist"]}
-    return shares, evidence
+    return shares, evidence, vectors
 
 
 def relevance_ex(walk, params, add=0):
@@ -421,8 +494,17 @@ def relevance_ex(walk, params, add=0):
     if params.exclude_near:
         return outside_per_seed(walk, params, add)
     rel = relevance(walk, params)
-    shares, evidence = in_network_attribution(walk, params, seeds)
-    return Relevance(rel, set(), shortlist(rel, 60), [], shares, evidence)
+    shares, evidence, vectors = in_network_attribution(walk, params, seeds)
+    roots = {i.mbid for i in seeds}
+    live = {m: v for m, v in vectors.items() if v}
+    quota = math.ceil(add / (2 * len(live))) if add and len(live) > 1 else 0
+    protected = set()
+    for vec in live.values():  # every seed with data is guaranteed its share of slots
+        ranked = sorted((c for c in vec if c not in roots), key=lambda c: (-vec[c], c))
+        protected.update(ranked[:quota])
+    rel = apply_support(rel, shares, evidence, len(seeds), params.support_bonus)
+    notes = seed_notices(walk, seeds, {m for m, v in vectors.items() if not v})
+    return Relevance(rel, protected, shortlist(rel, 60), notes, shares, evidence)
 
 
 def relevance(walk, params):

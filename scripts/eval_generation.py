@@ -20,6 +20,7 @@ from playlist_garden.config import Settings
 from playlist_garden.generate import generate
 from playlist_garden.models import OpenRequest, SeedInput, SongInput
 from playlist_garden.open_data import DiskCache, Metrics, OpenData, RateLimiter
+from playlist_garden.lbapi import LBApi
 from playlist_garden.popularity import ListenBrainzPopularity
 
 OUT = Path("data/benchmark/eval")
@@ -63,7 +64,8 @@ async def run_one(
     started = time.perf_counter()
     try:
         pop = ListenBrainzPopularity(client, token, cache=cache, metrics=metrics) if token else None
-        doc = await generate(data, req, popularity=pop, candidate_source=source)
+        lb = LBApi(client, metrics, contact)
+        doc = await generate(data, req, popularity=pop, candidate_source=source, lb=lb)
     except Exception as exc:  # report, keep going
         print(f"\n### {name} / {mode}: FAILED {type(exc).__name__}: {exc}")
         return None
@@ -94,6 +96,13 @@ def show(name, mode, wall, summary, hit_rates, doc, song_lines=()):
         f"503 backoff {mb.get('backoff_s', 0)}s ({mb.get('throttled', 0)} throttled) | "
         f"response time {mb.get('time_s', 0)}s"
     )
+    api = summary.get("listenbrainz:api")
+    if api:
+        print(
+            f"  ListenBrainz API (lb-radio / tag radio / counts): {api['calls']} calls, response "
+            f"time {api['time_s']}s, paced wait {api['wait_s']}s; "
+            f"events {doc['snapshot']['funnel']['dropped'] and {k: v for k, v in doc['snapshot']['funnel']['dropped'].items() if k.startswith('listenbrainz:')} or 'none'}"
+        )
     lb = summary.get("listenbrainz:popularity")
     if lb:
         print(f"  ListenBrainz: {lb['calls']} calls, response time {lb['time_s']}s")
@@ -145,7 +154,20 @@ def show(name, mode, wall, summary, hit_rates, doc, song_lines=()):
     }
     print("\n  per-seed contribution (picks = selected; reserves in brackets)")
     for c in snap.get("contributions", []):
-        songs = ", ".join(f"{s['title']}:{s['neighbour_recordings']}" for s in c["songs"]) or "-"
+        songs = (
+            ", ".join(
+                f"{s['title']}:{s['neighbour_recordings']}"
+                + (f" via {','.join(s['via'])}" if s.get("via") else "")
+                + (
+                    f" [{s['choice'].get('how')}]"
+                    if s.get("choice", {}).get("how") not in (None, "acr-lookup", "given")
+                    else ""
+                )
+                + (f" NOTE: {s['note']}" if s.get("note") else "")
+                for s in c["songs"]
+            )
+            or "-"
+        )
         print(
             f"    {c['seed'][:20]:20s} picks {c['picks_supported']:>2} ({c['reserves_supported']}) "
             f"best-of {c['best_supporter_of']:>2} mean share {c['mean_share']:.2f} | "

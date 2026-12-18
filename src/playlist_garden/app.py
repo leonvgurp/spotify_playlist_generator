@@ -24,6 +24,7 @@ from .discovery import Discovery
 from .export import Exporter
 from .generate import generate as open_generate
 from .generate import rescore as open_rescore
+from .lbapi import LBApi
 from .matching import recording_key
 from .models import (
     ALGORITHM_VERSION,
@@ -340,6 +341,7 @@ def create_app(settings=None):
                     picks_cache=picks,
                     progress=lambda m: job.update(message=m),
                     popularity=pop,
+                    lb=LBApi(app.state.open_client, contact=settings.open_data_contact),
                 )
             if pop is not None and pop.blocked_until > time.time():
                 app.state.store.put("listenbrainz_block", pop.blocked_until)  # honour Retry-After
@@ -397,6 +399,9 @@ def create_app(settings=None):
             "own_songs",
             "discount",
             "candidate_source",
+            "sources",
+            "source_weights",
+            "support_bonus",
         }
         spec = OpenRequest.model_validate(
             doc["request"] | {k: v for k, v in payload.items() if k in allowed}

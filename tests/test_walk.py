@@ -61,6 +61,9 @@ class FakeData:
         self.calls.append("mb:" + path)
         return {}
 
+    async def permitted(self, endpoint):
+        return []
+
     async def labs_get(self, endpoint, **params):
         assert params["algorithm"] == ALGORITHM
         if endpoint == "similar-recordings":

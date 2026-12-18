@@ -14,6 +14,7 @@ Endpoint shapes were verified live on 2026-12-17:
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import statistics
 import time
@@ -274,6 +275,30 @@ class OpenData:
             slots=self.labs_slots,
             json=rows,
         )
+
+    async def permitted(self, endpoint):
+        """The algorithm strings labs accepts for `endpoint`, read from its own 400 response.
+
+        [] when labs can't be asked: callers then use the pinned string only."""
+        key = ("permitted", endpoint)
+        if key in self.memo:
+            return self.memo[key]
+        param = "artist_mbids" if endpoint == "similar-artists" else "recording_mbids"
+        found: list[str] = []
+        try:
+            async with self.labs_slots:
+                response = await self.client.get(
+                    f"{LABS}/{endpoint}/json",
+                    params={param: "00000000-0000-0000-0000-000000000000", "algorithm": "x"},
+                    headers={"User-Agent": self.user_agent},
+                )
+            if response.status_code == 400 and "permitted:" in response.text:
+                listed = response.text.split("permitted:")[1].split("(type=")[0]
+                found = re.findall(r"&#39;([^&]+)&#39;", listed)
+        except httpx.HTTPError:
+            found = []
+        self.memo[key] = found
+        return found
 
     async def labs_get(self, endpoint, **params):
         key = ("labs", endpoint, tuple(sorted(params.items())))

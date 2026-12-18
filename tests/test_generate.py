@@ -89,6 +89,9 @@ class FakeData:
             }
         return {}
 
+    async def permitted(self, endpoint):
+        return []
+
     async def labs_get(self, endpoint, **params):
         self.calls.append("labs:" + endpoint)
         if endpoint == "similar-recordings":
@@ -241,3 +244,74 @@ def test_attribution_survives_an_offline_rescore():
     again = asyncio.run(rescore(request(mode="combined", count=6), doc["snapshot"]))
     rows = [r for r in again["tracks"] if not r["locked"]]
     assert rows and all(r["supported_by_seeds"] == ["Seed Band"] for r in rows)
+
+
+class RadioOnly(FakeData):
+    """The seed has no similarity data; lb-radio knows its neighbours."""
+
+    async def labs_get(self, endpoint, **params):
+        if params.get("artist_mbids") == "S":
+            return []
+        return await super().labs_get(endpoint, **params)
+
+
+class FakeLB:
+    def __init__(self, fail=False):
+        self.notes, self.events, self.calls, self.fail = [], {}, {}, fail
+
+    def available(self, source):
+        return True
+
+    async def radio_artists(self, mbid, *a, **k):
+        if self.fail:
+            return None
+        return {
+            f"N{i}": [{"recording_mbid": f"r{i}", "total_listen_count": 5}] for i in range(1, 7)
+        }
+
+    async def tag_radio(self, *a, **k):
+        return []
+
+    async def recording_counts(self, mbids):
+        return {}
+
+
+def test_a_seed_without_similarity_is_served_by_lb_radio_in_every_mode_and_says_so():
+    for mode in ("within", "combined", "outside"):
+        doc = asyncio.run(
+            generate(RadioOnly(), request(mode=mode, count=6, length_mode="add"), lb=FakeLB())
+        )
+        row = doc["snapshot"]["contributions"][0]
+        assert not row["has_similarity"] and "lb-radio" in row["data_used"]
+        picks = [r for r in doc["tracks"] if not r["locked"] and not r["reserve"]]
+        if mode != "outside":  # the tiny fixture graph has no far artists for mode c
+            assert picks and all(
+                "lb-radio" in r["supported_by_sources"]
+                or r["supported_by_sources"] == ["seed artist"]
+                for r in picks
+            )
+
+
+def bare(**kw):
+    return OpenRequest(seeds=[SeedInput(name="Seed Band")], **kw)
+
+
+def test_a_seed_with_no_data_in_any_source_gets_a_notice_and_the_run_still_finishes():
+    doc = asyncio.run(
+        generate(
+            RadioOnly(), bare(mode="combined", count=6, length_mode="add"), lb=FakeLB(fail=True)
+        )
+    )
+    notices = doc["snapshot"]["notices"]
+    assert any("No similarity data for Seed Band" in n for n in notices)
+    assert doc["status"] in ("ready", "shortage")
+
+
+def test_source_choices_and_support_bonus_rescore_offline():
+    req = bare(mode="within", count=6, length_mode="add")
+    doc = asyncio.run(generate(RadioOnly(), req, lb=FakeLB()))
+    assert doc["snapshot"]["contributions"][0]["picks_supported"] > 0
+    only = bare(mode="within", count=6, length_mode="add", sources=["similarity"], support_bonus=0)
+    again = asyncio.run(rescore(only, doc["snapshot"]))
+    used = {s for r in again["tracks"] if not r["locked"] for s in r["supported_by_sources"]}
+    assert "lb-radio" not in used  # the radio list was not used
