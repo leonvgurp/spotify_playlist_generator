@@ -126,12 +126,15 @@ def create_app(settings=None):
             return None
         return {"until": block["until"], "kind": block.get("kind", ""), "seconds": int(remaining)}
 
-    def open_data():
+    def open_data(interactive=False):
+        """interactive: a person is waiting, so fail after two short tries with a clear message
+        instead of retrying for minutes (generation jobs keep the long retry)."""
         return OpenData(
             app.state.open_client,
             cache=app.state.disk_cache,
             contact=settings.open_data_contact,
             mb_limiter=app.state.mb_limiter,
+            **({"max_attempts": 2, "max_pause": 3} if interactive else {}),
         )
 
     def open_doc(generation_id):
@@ -304,7 +307,7 @@ def create_app(settings=None):
         query = str(payload.get("query", ""))
         if not 1 <= len(query.strip()) <= 300:
             raise HTTPException(422, "Enter an artist name or a Spotify/MusicBrainz link.")
-        return await resolve_artist(open_data(), query)
+        return await resolve_artist(open_data(interactive=True), query)
 
     @app.post("/api/open/resolve-song")
     async def open_resolve_song(payload: dict):
@@ -312,7 +315,7 @@ def create_app(settings=None):
         if not 1 <= len(query.strip()) <= 300:
             raise HTTPException(422, "Enter a song name or a Spotify track link.")
         return await resolve_song(
-            open_data(),
+            open_data(interactive=True),
             str(payload.get("artist_name", "")),
             str(payload.get("artist_mbid", "")),
             query,

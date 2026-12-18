@@ -102,3 +102,39 @@ def test_server_errors_are_retried_with_backoff(tmp_path, monkeypatch):
         return got
 
     assert asyncio.run(go()) == {"ok": True} and state["n"] == 3 and len(sleeps) == 2
+
+
+def test_an_overloaded_musicbrainz_gives_a_clear_message_after_the_allowed_tries(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from playlist_garden.open_data import OpenData
+    from playlist_garden.providers import ProviderError
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(502, headers={"Retry-After": "1"})
+
+    async def go(**kw):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        data = OpenData(client, **kw)
+        data.mb_limiter.interval = 0
+        return await data.mb("artist", query="x")
+
+    for kwargs, tries in (({"max_attempts": 2, "max_pause": 3}, 2), ({}, 9)):
+        calls.clear()
+        try:
+            asyncio.run(go(**kwargs))
+            raise AssertionError("expected a ProviderError")
+        except ProviderError as exc:
+            message = str(exc)
+        assert len(calls) == tries
+        assert "MusicBrainz is overloaded" in message and "HTTP 502" in message
+        assert f"{tries} tries" in message and "not yours" in message

@@ -29,6 +29,10 @@ MB = "https://musicbrainz.org/ws/2"
 LABS = "https://labs.api.listenbrainz.org"
 
 
+def service_name(source):
+    return "MusicBrainz" if source == "mb" else "ListenBrainz"
+
+
 class Metrics:
     """Per-source call counts, latencies, rate-limiter waits, 429s and errors."""
 
@@ -170,6 +174,8 @@ class OpenData:
         cache: DiskCache | None = None,
         contact: str = "",
         mb_limiter: "RateLimiter | None" = None,
+        max_attempts=9,
+        max_pause=20,
     ):
         self.client = client
         self.user_agent = USER_AGENT + (f" ( {contact} )" if contact else "")
@@ -179,10 +185,12 @@ class OpenData:
         self.mb_limiter = mb_limiter or RateLimiter(1.05)
         self.labs_slots = asyncio.Semaphore(labs_slots)
         self.memo: dict = {}
+        # Interactive lookups (a person is waiting) use few attempts and short pauses.
+        self.max_attempts, self.max_pause = max_attempts, max_pause
 
     async def _request(self, source, method, url, *, limiter=None, slots=None, **kwargs):
         headers = {"User-Agent": self.user_agent, **kwargs.pop("headers", {})}
-        for attempt in range(9):
+        for attempt in range(self.max_attempts):
             if limiter:
                 self.metrics.wait[source] += await limiter.wait()
             started = time.perf_counter()
@@ -205,11 +213,14 @@ class OpenData:
             except httpx.RequestError:
                 self.metrics.record(source, time.perf_counter() - started)
                 self.metrics.errors[source] += 1
-                if attempt < 8:
+                if attempt < self.max_attempts - 1:
                     self.metrics.backoff[source] += 1 + attempt
                     await asyncio.sleep(1 + attempt)
                     continue
-                raise ProviderError(f"{source} could not be reached.") from None
+                raise ProviderError(
+                    f"{service_name(source)} could not be reached after {self.max_attempts} "
+                    "tries. Check your connection, wait a moment, and try again."
+                ) from None
             self.metrics.record(source, time.perf_counter() - started)
             if response.status_code in (429, 500, 502, 503, 504):
                 self.metrics.throttled[source] += 1
@@ -217,16 +228,23 @@ class OpenData:
                     delay = float(response.headers.get("Retry-After", "2"))
                 except ValueError:
                     delay = 2
-                if attempt < 8:
+                if attempt < self.max_attempts - 1:
                     # MB's 503s come from a global limiter shared by all clients (header
                     # x-ratelimit-zone: global), so be patient rather than fail the run.
-                    pause = min(max(delay, 1.0) * 1.6**attempt, 20)
+                    pause = min(max(delay, 1.0) * 1.6**attempt, self.max_pause)
                     self.metrics.backoff[source] += pause
                     await asyncio.sleep(pause)
                     continue
             if response.status_code >= 400:
                 self.metrics.errors[source] += 1
-                raise ProviderError(f"{source} returned HTTP {response.status_code}.")
+                if response.status_code in (429, 500, 502, 503, 504):
+                    raise ProviderError(
+                        f"{service_name(source)} is overloaded or unavailable right now (HTTP "
+                        f"{response.status_code}, still failing after {self.max_attempts} "
+                        f"{'try' if self.max_attempts == 1 else 'tries'}). This is on their side, "
+                        "not yours. Wait a minute or two and try again."
+                    )
+                raise ProviderError(f"{service_name(source)} returned HTTP {response.status_code}.")
             try:
                 return response.json()
             except ValueError:
