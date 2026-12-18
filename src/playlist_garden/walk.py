@@ -538,7 +538,7 @@ class BeamWalk:
         sources=None,
         weights=None,
     ):
-        seeds = [as_seed(s) for s in seeds]
+        seeds = [as_seed(s).model_copy(deep=True) for s in seeds]  # never edit the caller's
         walk = have.model_copy(deep=True) if have else WalkData()
         walk.captured_at = datetime.now(UTC).isoformat()
         await self.resolve_seeds(seeds, walk)

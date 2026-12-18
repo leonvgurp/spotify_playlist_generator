@@ -365,3 +365,10 @@ def test_a_song_with_no_data_anywhere_is_kept_with_a_note_not_forced():
     assert song.mbid == "rec-q" and not song.neighbours
     assert "1,234 listens from 56 listeners" in song.note
     assert json.loads(walk.model_dump_json())  # and it all serialises
+
+
+def test_the_walk_does_not_edit_the_callers_seeds():
+    s = SeedInput(name="Seed", mbid="S", songs=[SongInput(title="Song")])
+    data = Data({}, recordings={})
+    asyncio.run(BeamWalk(data).run([s], "within"))
+    assert s.songs[0].mbid is None
