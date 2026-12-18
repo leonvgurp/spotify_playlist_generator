@@ -17,6 +17,7 @@ from .scoring import (
     relevance_ex,
     shortlist,
     tag_vector,
+    window_for,
 )
 from .walk import BeamWalk, WalkData, fuse_seed_lists
 
@@ -130,6 +131,7 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
         params.seed,
         bonus={a: 1.0 for a in res.protected},
         group_cap=group_cap,
+        window=window_for(request.mode, add),
     )
     chosen = await picker.collect(slots, names, walk, total, exclude)
     if len(chosen) < total and params.per_artist == 1 and rel:

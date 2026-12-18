@@ -105,3 +105,26 @@ def test_a_steep_relevance_tail_cannot_swamp_the_diversity_term():
     }
     slots = [a for a, _, _ in rank_slots(rel, tags, 0.0, 0.2, 1, 4)]
     assert slots[:2] == ["top", "second"]
+
+
+def test_presets_a_allows_repeats_b_repeats_only_for_the_top_artists_c_never():
+    from collections import Counter
+
+    from playlist_garden.scoring import MODES, window_for
+
+    rel = {f"x{i:02d}": 1.0 - i / 80 for i in range(80)}  # a long pool with a gentle slope
+    total = 40
+
+    def counts(mode):
+        p = MODES[mode]
+        w = window_for(mode, total)
+        slots = rank_slots(rel, {}, p.gamma, p.lam, p.per_artist, total, window=w)
+        return Counter(a for a, _, _ in slots)
+
+    a, b, c = counts("within"), counts("combined"), counts("outside")
+    assert max(a.values()) == 3 and sum(1 for n in a.values() if n == 3) >= 10  # a: repeats freely
+    assert max(c.values()) == 1 and len(c) == total  # c: never a second song
+    repeated = {x for x, n in b.items() if n > 1}
+    assert 8 <= len(repeated) <= 20 and max(b.values()) <= 3  # b: some, not everyone
+    assert repeated <= {f"x{i:02d}" for i in range(25)}  # ...and only from the better artists
+    assert len(b) > len(a)  # b spreads over more artists than a

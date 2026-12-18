@@ -14,6 +14,7 @@ ARTIST_SOURCES = ("similarity", "lb-radio", "tag-radio", "mb-tags")  # names sho
 TAG_SOURCES = ("tag-radio", "mb-tags")
 DISCOUNT_BETA = {"sqrt": 0.5, "inverse": 1.0}  # divide by in-degree ** beta
 OUTSIDE_FLOOR = 0.15  # coherence gate: minimum tag cosine to the seed
+WINDOW_SHARE = 0.75  # combined mode: standing is spread over the best 0.75 * (songs to add) artists
 OUTSIDE_TOP_K = 60  # per-seed candidates whose tags are fetched so the gate can judge them
 
 
@@ -106,11 +107,14 @@ class Preset:
     lam: float  # MMR diversity weight (0 = pure relevance)
     per_artist: int  # most tracks any one artist may supply
     exclude_near: bool  # exclude seeds and their direct neighbours (out of network)
+    windowed: bool = False  # rank percentile over the artists competing for the slots only
 
 
 MODES = {
     "within": Preset(depth=1, gamma=1.0, lam=0.0, per_artist=3, exclude_near=False),
-    "combined": Preset(depth=2, gamma=0.6, lam=0.2, per_artist=3, exclude_near=False),
+    "combined": Preset(
+        depth=2, gamma=0.6, lam=0.2, per_artist=3, exclude_near=False, windowed=True
+    ),
     "outside": Preset(depth=3, gamma=0.0, lam=0.4, per_artist=1, exclude_near=True),
 }
 
@@ -128,6 +132,29 @@ def percentile(values):
     return out
 
 
+def window_for(mode, add):
+    """Size of the standing window for a mode (None = whole pool, as before)."""
+    return max(5, math.ceil(WINDOW_SHARE * add)) if MODES[mode].windowed else None
+
+
+def windowed_percentile(values, window):
+    """Like `percentile`, but 1 -> 0 is spread over the best `window` artists only.
+
+    A pool of hundreds of artists squeezes the top 40 into 0.9-1.0, so a repeat (penalised by
+    gamma) could never beat a new artist. Over the window of artists that actually compete for
+    the slots, gamma has the meaning it was given: a 2nd song of an artist at standing s competes
+    with new artists at standing gamma * s. Artists beyond the window keep their order, below
+    every windowed artist."""
+    order = sorted(values, key=lambda i: (-values[i], i))
+    n = len(order)
+    out, first = {}, {}
+    for k, i in enumerate(order):
+        first.setdefault(values[i], k)
+        rank = first[values[i]]
+        out[i] = 1.0 - rank / max(1, window - 1) if rank < window else 0.001 * (1 - rank / n)
+    return out
+
+
 def rank_slots(
     relevance,
     tag_vecs,
@@ -140,6 +167,8 @@ def rank_slots(
     already=None,
     bonus=None,
     group_cap=None,
+    trace=None,
+    window=None,
 ):
     """Greedy MMR ordering of (artist, k) track slots.
 
@@ -150,7 +179,7 @@ def rank_slots(
     # Relevance has a steep long tail (one artist near 1, most near 0.1), which a tag-similarity
     # penalty of up to 1 would swamp. Trading off on rank percentile keeps gamma and lambda
     # meaningful whatever the raw scores' scale.
-    relevance = percentile(relevance)
+    relevance = windowed_percentile(relevance, window) if window else percentile(relevance)
     rng = random.Random(f"{seed}:slots")
     order = sorted(relevance)
     rng.shuffle(order)
@@ -163,6 +192,7 @@ def rank_slots(
     skip = set(skip or ())
     while len(slots) < limit:
         best, best_score = None, None
+        rep = new = None  # best repeat / best new artist this slot (diagnostics only)
         for a, rel in relevance.items():
             k = taken[a]
             if k >= per_artist or (a, k) in skip:
@@ -178,10 +208,17 @@ def rank_slots(
                 # instead of "perfectly different", which would let tagless artists win.
                 sim = 0.5 if not mine else max(cosine(mine, tag_vecs.get(c, {})) for c in chosen)
                 score -= lam * sim
+            if k and (rep is None or score > rep[1]):
+                rep = (a, score, rel)
+            if not k and (new is None or score > new[1]):
+                new = (a, score, rel)
             if best is None or (score, -tiebreak[a]) > (best_score, -tiebreak[best]):
                 best, best_score = a, score
         if best is None:
             break
+        if trace is not None:
+            trace.append({"slot": len(slots) + 1, "chosen": best, "chosen_k": taken[best],
+                          "best_new": new, "best_repeat": rep})  # fmt: skip
         slots.append((best, taken[best], best_score))
         if cap is not None and best in group:
             group_taken += 1

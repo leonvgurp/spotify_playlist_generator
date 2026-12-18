@@ -424,3 +424,21 @@ def test_popularity_and_the_other_listenbrainz_calls_share_one_pace():
     run(pop.top_recordings(ARTIST))
     run(pop.top_recordings("b"))
     assert api.wait_s > 0.2  # the second call waited for the shared interval
+
+
+def test_a_200_that_is_not_json_is_recorded_with_its_shape_and_never_the_token():
+    def handler(request):
+        return httpx.Response(
+            200, text=f"<html>busy {FAKE}</html>", headers={"content-type": "text/html"}
+        )
+
+    pop = pop_for(handler)
+    assert run(pop.top_recordings("a")) is None and pop.fallbacks == 1
+    event = pop.events[0]
+    assert event["reason"] == "bad_response" and event["status"] == 200
+    assert (
+        event["content_type"] == "text/html"
+        and event["shape"] == "not JSON"
+        and event["bytes"] > 10
+    )
+    assert "busy" in event["body_head"] and not contains(json.dumps(pop.events), FAKE)

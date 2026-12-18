@@ -58,7 +58,7 @@ class ListenBrainzPopularity:
     def enabled(self):
         return bool(self._token) and not self.stopped and time.time() >= self.blocked_until
 
-    def _event(self, reason, elapsed, status=None, error=None, retry_after=None):
+    def _event(self, reason, elapsed, status=None, error=None, retry_after=None, **extra):
         self.reasons[reason] += 1
         if len(self.events) < 60:
             self.events.append(
@@ -69,8 +69,24 @@ class ListenBrainzPopularity:
                     "elapsed_s": round(elapsed, 2),
                     "retry_after": retry_after,
                     "attempt": 1,  # lookups are never retried
+                    **extra,
                 }
             )
+
+    def _describe(self, response):
+        """Public facts about a body we could not parse (never the token)."""
+        kind = response.headers.get("content-type", "")
+        info = {"content_type": kind, "bytes": len(response.content)}
+        try:
+            body = response.json()
+            info["shape"] = type(body).__name__ + (
+                f" of {len(body)}" if hasattr(body, "__len__") else ""
+            )
+        except ValueError:
+            head = response.text[:160].replace("\n", " ")
+            info["shape"] = "not JSON"
+            info["body_head"] = head.replace(self._token, "<token>") if self._token else head
+        return info
 
     def _note(self, text):
         if text not in self.notes:
@@ -169,7 +185,7 @@ class ListenBrainzPopularity:
                 rows = self.compact(response.json())
             except (ValueError, KeyError, TypeError):
                 self.fallbacks += 1
-                self._event("bad_response", elapsed, status=status)
+                self._event("bad_response", elapsed, status=status, **self._describe(response))
                 return None
         if self.cache:
             self.cache.put(json.dumps(key), rows)
