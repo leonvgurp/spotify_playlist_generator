@@ -63,8 +63,12 @@ async def run_one(
     req = OpenRequest(seeds=seed_list, mode=mode, count=count, length_mode="total", seed=42)
     started = time.perf_counter()
     try:
-        pop = ListenBrainzPopularity(client, token, cache=cache, metrics=metrics) if token else None
         lb = LBApi(client, metrics, contact)
+        pop = (
+            ListenBrainzPopularity(client, token, cache=cache, metrics=metrics, pacer=lb)
+            if token
+            else None
+        )
         doc = await generate(data, req, popularity=pop, candidate_source=source, lb=lb)
     except Exception as exc:  # report, keep going
         print(f"\n### {name} / {mode}: FAILED {type(exc).__name__}: {exc}")

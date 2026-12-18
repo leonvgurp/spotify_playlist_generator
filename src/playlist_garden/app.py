@@ -318,7 +318,7 @@ def create_app(settings=None):
             query,
         )
 
-    def popularity():
+    def popularity(pacer=None):
         """ListenBrainz listens, only when LISTENBRAINZ_TOKEN is set in .env."""
         if not settings.listenbrainz_token:
             return None
@@ -327,11 +327,13 @@ def create_app(settings=None):
             settings.listenbrainz_token,
             cache=app.state.disk_cache,
             blocked_until=app.state.store.get("listenbrainz_block", 0),
+            pacer=pacer,
         )
 
     async def build_open(job_id, spec, have=None, picks=None):
         job = app.state.jobs[job_id]
-        pop = popularity()
+        lb = LBApi(app.state.open_client, contact=settings.open_data_contact)
+        pop = popularity(lb)
         try:
             async with asyncio.timeout(900):
                 doc = await open_generate(
@@ -341,7 +343,7 @@ def create_app(settings=None):
                     picks_cache=picks,
                     progress=lambda m: job.update(message=m),
                     popularity=pop,
-                    lb=LBApi(app.state.open_client, contact=settings.open_data_contact),
+                    lb=lb,
                 )
             if pop is not None and pop.blocked_until > time.time():
                 app.state.store.put("listenbrainz_block", pop.blocked_until)  # honour Retry-After

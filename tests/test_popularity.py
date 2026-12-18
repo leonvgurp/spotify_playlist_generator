@@ -414,3 +414,13 @@ def test_no_notice_when_few_lookups_fall_back():
     ]
     run(picker.refine(chosen))
     assert pop.reasons["http_502"] == 1 and not pop.notes
+
+
+def test_popularity_and_the_other_listenbrainz_calls_share_one_pace():
+    from playlist_garden.lbapi import LBApi
+
+    api = LBApi(client_with(ok))
+    pop = ListenBrainzPopularity(client_with(ok), FAKE, pacer=api)
+    run(pop.top_recordings(ARTIST))
+    run(pop.top_recordings("b"))
+    assert api.wait_s > 0.2  # the second call waited for the shared interval

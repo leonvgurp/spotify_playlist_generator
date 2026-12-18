@@ -33,8 +33,10 @@ class ListenBrainzPopularity:
         metrics=None,
         blocked_until=0.0,
         concurrency=3,
+        pacer=None,
     ):
         self._token = token
+        self.pacer = pacer  # optional LBApi: one shared pace for every ListenBrainz call
         self.client, self.cache, self.metrics = client, cache, metrics
         self.blocked_until = blocked_until
         self.stopped = False  # no further calls this run
@@ -115,6 +117,8 @@ class ListenBrainzPopularity:
                 if self.metrics is not None:
                     self.metrics.wait["listenbrainz:popularity"] += min(wait, 15)
                 await asyncio.sleep(min(wait, 15))
+            if self.pacer is not None:
+                await self.pacer._pace()
             started = time.perf_counter()
             self.calls += 1
             try:
@@ -133,6 +137,8 @@ class ListenBrainzPopularity:
                 if self.metrics is not None:
                     self.metrics.record("listenbrainz:popularity", elapsed)
             self._read_limits(response)
+            if self.pacer is not None:
+                self.pacer._read_limits(response)
             status = response.status_code
             if status != 200 or elapsed > 5:
                 self._event(
