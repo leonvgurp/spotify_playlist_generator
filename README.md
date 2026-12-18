@@ -1,6 +1,8 @@
 # Playlist Garden
 
-Annoyed with AI playlist generators and Spotify's built-in playlist tools? Playlist Garden takes a collection of bands and songs, evaluates them as a group, and suggests songs from the connections across the whole collection. Connect your Spotify account to write new private playlists directly. Spotify Premium is required for the development app's owner under [Spotify's API rules](https://developer.spotify.com/documentation/web-api/concepts/quota-modes).
+Annoyed with AI playlist generators and Spotify's built-in playlist tools? Playlist Garden takes a collection of bands and songs, evaluates them as a group, and suggests songs from the connections across the whole collection.
+
+Generation is **Spotify-free**: it uses open data from MusicBrainz and ListenBrainz and needs no account for either (a ListenBrainz token is optional). Spotify is used only to sign in, to resolve Spotify links you paste, and, once enabled, to convert a finished list into a private playlist. **Conversion to Spotify is not enabled yet** (the route returns 501), so the list is exported as CSV or JSON. Spotify Premium is required for the development app's owner under [Spotify's API rules](https://developer.spotify.com/documentation/web-api/concepts/quota-modes).
 
 ## Install
 
@@ -12,7 +14,7 @@ cd spotify_playlist_generator
 pixi install --locked
 ```
 
-Apple Silicon macOS and Linux x86-64 are supported. Complete the [one-time Spotify and Last.fm API setup in INIT.md](INIT.md) before starting the app.
+Apple Silicon macOS and Linux x86-64 are supported. Complete the [one-time setup in INIT.md](INIT.md) (a contact address for MusicBrainz; the Spotify app only if you want to sign in) before starting the app.
 
 ## Run and connect
 
@@ -26,7 +28,7 @@ Open [http://127.0.0.1:8000](http://127.0.0.1:8000), click **Connect Spotify**, 
 
 Keep the server running during login and use. Stop it with Ctrl+C; restart after changing `.env`. For configuration or login problems, see [INIT.md](INIT.md#registration-and-login-troubleshooting).
 
-To check Spotify search and Last.fm similarity, run this in a second terminal:
+To check the legacy Spotify and Last.fm providers, run this in a second terminal (not needed for open-data generation):
 
 ```sh
 pixi run smoke
@@ -57,19 +59,33 @@ The preview shows the **saved** title and settings. **Apply settings to saved da
 
 ### How recommendations work
 
-Last.fm supplies similar songs, similar artists, and top tracks. Spotify resolves these to recordings in its catalogue. The app combines evidence across your collection, gives each input band an equal voice, rewards songs supported by multiple bands, and reduces repeated band/artist representation.
+1. **Seeds.** Each artist is resolved to a MusicBrainz ID (a given ID, a Spotify link's MusicBrainz relationship, a ListenBrainz lookup, then a MusicBrainz name search). Ambiguous names are shown for you to choose.
+2. **Walk.** The app walks ListenBrainz's listening-based similarity (labs `similar-artists`, a pinned algorithm string) outwards from every seed: depth 1, 2 or 3 for the three modes, keeping the best 25 artists per hop.
+3. **Thin seeds.** If the pinned string gives a seed fewer than 10 neighbours, the other permitted strings are queried and fused by reciprocal rank, and `lb-radio` (a random sample of the seed's neighbour list from the ListenBrainz server) is added. If there is still nothing, tag radio and then MusicBrainz tags stand in, and rows built on them carry `data: tags`. Seeds with enough neighbours behave exactly as without these extras.
+4. **Songs.** Each input song is looked up (labs `acr-lookup`, then a MusicBrainz title search where the seed is any credited artist, so "(feat. X)" credits work) and its listening-based neighbour recordings are fetched. A song's artist evidence is averaged with the others, so one song and ten songs weigh the same, and songs with no data are left out of the average (they stay in the list, locked, with a note). A seed's profile is `(1 - w) * artist + w * mean(songs)`, with `w` = *song weight* (default 0.5).
+5. **Scoring.** Everything is scale-free (divided by the list maximum, or turned into ranks) and every seed has an equal voice. Each seed is guaranteed about half an equal share of the slots (`N / 2k`). A small `support_bonus` rewards artists several seeds and sources support; it never filters.
+6. **Modes.**
 
-Artist evidence has an initial weight of 0.4, with decreasing top-track rank; song-similarity evidence has a weight of 0.6, averaged across that band's selected songs. Each band's maximum affinity is normalized to one before selection. This uses listening-based similarity; it does not directly identify listeners who like your entire collection.
+| Mode | Depth | Repeat penalty γ | Diversity λ | Per artist | Notes |
+| --- | --- | --- | --- | --- | --- |
+| a, within | 1 | 1.0 | 0 | 3 | closest neighbours |
+| b, combined | 2 | 0.6 | 0.2 | 3 | default |
+| c, outside | 3 | 0 | 0.4 | 1 | excludes seeds and their direct neighbours; per-seed walk with hub discount, a tag-coherence gate and a per-seed merge |
+
+   `own_songs` (off / limited / all) controls how many songs by the seed artists themselves appear in modes a and b (limited: about a third of the slots).
+7. **Recordings.** Each chosen artist's recordings come from neighbour recordings first, then ListenBrainz listen counts (when `LISTENBRAINZ_TOKEN` is set), then MusicBrainz single ratings and dates. Rows say where they came from. Without a token, popularity is a **proxy** (MusicBrainz release-group data) and is labelled as one on every row. About 30% extra rows are kept as reserves for replacing songs.
+
+**What "supported by" means.** Every pick has `seed_shares`: each seed's share of that artist's score, adding up to 1. A pick is *supported by* the seeds with a share of at least 10% (and always its best supporter), and *by the sources* behind those shares (`similarity`, `lb-radio`, `recording-neighbours`, `tag-radio`, `mb-tags`; `seed artist` for a seed's own song). All of these sources are built from the same ListenBrainz listener population, so agreement between them shows consistency across algorithms, not independent confirmation. The per-seed contribution table (in the saved JSON, and printed by `scripts/eval_generation.py`) lists, for each seed, the picks it supports, the picks where it is the best supporter, and the data it had.
 
 ## Considerations and technical details
 
 ### Results and reproducibility
 
-Snapshots store the inputs, settings, algorithm version, timestamped provider responses, candidates, scores, explanations, and ordered recordings. The same inputs, settings, algorithm version, and snapshot produce the same result without network calls. A live refresh can change results even with the same seed.
+A generation stores its inputs, settings, algorithm version (`open-data-v1`), and a snapshot of everything fetched (seed IDs, per-source neighbour lists, song neighbours, tags, recordings, funnel counts, notices). **Re-scoring** (changing the mode, γ, λ, song weight, length, own-songs, sources or support bonus) reads only the snapshot and makes no network calls; it can only choose among artists whose recordings were already collected and reports a shortage otherwise. **Refresh** fetches again and can change results, including because ListenBrainz's `lb-radio` samples at random.
 
-Matching requires normalized artist and song names. Uncertain recordings and automatically discovered live, remix, or remastered versions are skipped; explicitly selected versions are allowed. Recordings are deduplicated by ISRC where available, with normalized song/artist identifiers as a fallback. Availability checks are limited to the catalogue information Spotify exposes.
+Matching: titles must equal after normalising case, accents on Latin letters, punctuation and `(feat. X)`. Live, remix, demo, acoustic and other alternate versions are skipped for automatic picks. Recordings are de-duplicated by MusicBrainz canonical recording ID.
 
-Discovery is bounded to eight similar artists per input band, 30 own-band top tracks, 15 tracks per similar artist, 25 neighbors per seed song, and at most 600 Spotify candidate searches. Provider calls run with concurrency three and a ten-minute deadline. Sparse coverage and conservative matching can cause shortfalls; the app reports these instead of changing the requested count or mix. Progress indicates acquisition, not recommendation quality.
+Limits: 25 artists per hop, 50 stored neighbours per list, 30 neighbour recordings per song, one MusicBrainz request per second (503s are retried with back-off), and ListenBrainz calls paced from the API's rate-limit headers (30 per window; a 429 stops the extra sources for that run). A failing source is skipped with a notice and never fails the run. If ListenBrainz is unreachable, the run falls back to MusicBrainz tags and says so.
 
 ### Local data and Spotify exports
 
@@ -77,7 +93,9 @@ The stack is Python 3.12, FastAPI, and SQLite. `pyproject.toml` defines the envi
 
 `data/playlist.sqlite3` holds generation history, provider snapshots, and Spotify tokens. The data directory has private permissions and the database has owner-only permissions, but tokens have no application-level encryption. Protect the computer and its backups. `.env`, data, and caches are ignored by Git; credentials and tokens are never sent to the UI.
 
-Searches go to Spotify, and input artist/song names go to Last.fm. The app does not request your listening history. **Disconnect Spotify** removes local tokens. To delete local history, stop the server and delete the directory configured by `PLAYLIST_DATA_DIR` (default `data`). Playlists already saved to Spotify remain there.
+Open-data generation sends artist and song names to MusicBrainz and ListenBrainz (public, read-only endpoints; your contact address from `OPEN_DATA_CONTACT` is in the User-Agent, as MusicBrainz asks). Your ListenBrainz token, if set, goes only to `api.listenbrainz.org` and only for popularity counts; it is never written to snapshots, caches, logs or exports. Spotify is contacted only for sign-in, Spotify-link resolution, and (once enabled) conversion. The app does not request your listening history.
+
+A 30-day cache under `data/` holds public MusicBrainz and ListenBrainz-popularity responses (never Spotify, never the token). **Disconnect Spotify** removes local tokens. To delete local history, stop the server and delete the directory configured by `PLAYLIST_DATA_DIR` (default `data`). Playlists already saved to Spotify remain there.
 
 Keep the server on loopback. It includes host restrictions and CSRF protection and is intended for personal local use; public multi-user hosting is outside its scope.
 
@@ -91,7 +109,7 @@ pixi run test
 pixi run smoke
 ```
 
-Tests use isolated databases and mocked providers to cover selection, replay, matching, authentication, edits, and uncertain writes. They do not establish live API access or recommendation quality. The smoke check verifies real provider access with your credentials.
+Tests use isolated databases, mocked providers and a few recorded public responses (secrets stripped) to cover scoring, modes, sources, fallbacks, replay, matching, authentication and edits. They do not establish live API access or recommendation quality. `scripts/eval_generation.py` runs seed sets against the live open-data services and prints the lists, funnel and per-seed contribution for you to judge; `scripts/scan_secret.py` checks the repo, `data/`, `/tmp`, logs and git history for your keys.
 
 To also check playlist creation:
 
@@ -101,9 +119,11 @@ pixi run smoke --write
 
 This creates a private one-song playlist called **Playlist Garden integration check** and records its generation for recovery. Delete the test playlist in Spotify when finished.
 
-Recommendation quality still needs listening evaluation: compare several mixed-band profiles against recommendations made independently per band, recording relevance, discovery, and band coverage.
+Recommendation quality still needs listening evaluation by you; nothing here measures it.
 
 ### API references
 
-- Spotify: [search](https://developer.spotify.com/documentation/web-api/reference/search), [create playlist](https://developer.spotify.com/documentation/web-api/reference/create-playlist), [playlist items](https://developer.spotify.com/documentation/web-api/reference/add-items-to-playlist), and [2026 API changes](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide).
-- Last.fm: [similar tracks](https://www.last.fm/api/show/track.getSimilar), [similar artists](https://www.last.fm/api/show/artist.getSimilar), and [top tracks](https://www.last.fm/api/show/artist.getTopTracks). Review its [API terms](https://www.last.fm/api/tos) before adapting this personal tool for commercial or research use.
+- MusicBrainz: [web service](https://musicbrainz.org/doc/MusicBrainz_API) and its [rate limiting](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting).
+- ListenBrainz: [API](https://listenbrainz.readthedocs.io/en/latest/users/api/index.html) (rate limits, user agent), [popularity](https://listenbrainz.readthedocs.io/en/latest/users/api/popularity.html), and the labs similarity endpoints at `labs.api.listenbrainz.org` (no published documentation; the permitted algorithm strings are read from the service's own error response).
+- Spotify (sign-in and the not-yet-enabled conversion): [search](https://developer.spotify.com/documentation/web-api/reference/search), [create playlist](https://developer.spotify.com/documentation/web-api/reference/create-playlist), [playlist items](https://developer.spotify.com/documentation/web-api/reference/add-items-to-playlist), and [2026 API changes](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide).
+- Last.fm (legacy provider code only; its API now requires a Pro subscription for the key owner, so it is not used): [terms](https://www.last.fm/api/tos).

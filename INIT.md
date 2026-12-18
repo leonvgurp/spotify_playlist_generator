@@ -1,6 +1,8 @@
 # One-time API setup
 
-Playlist Garden uses Spotify for catalogue searches and playlist writes, and Last.fm for discovery. Register both once and put their credentials in the repository-root `.env` file.
+Open-data generation needs **no registration**: set a contact address (below) and, optionally, a ListenBrainz token. Spotify registration is needed only to sign in and, once conversion is enabled, to save playlists. Last.fm is **legacy and not needed**.
+
+Put all settings in the repository-root `.env` file.
 
 First follow the clone and install steps in [README.md](README.md#install). From the repository root, create your local configuration file if it does not already exist:
 
@@ -30,7 +32,19 @@ If `.env` already exists, edit it instead of overwriting it. Keep credentials ou
 6. In the dashboard, verify **Settings → Redirect URIs** contains the same callback and save any changes. Copy it exactly, including `/auth/callback`, with no trailing slash. Spotify permits HTTP for explicit loopback IP addresses and rejects `localhost` as a redirect URI ([redirect rules](https://developer.spotify.com/documentation/web-api/concepts/redirect_uri)). You do not need a domain, HTTPS certificate, or public deployment for this setup.
 7. Open **Settings → Users Management** (also called **Users and Access** in some dashboard versions). Check that the Spotify account you will connect is allowed. If it is not listed, use **Add new user**, enter your name and the email address associated with that Spotify account, and save. Add any other test account here before it connects. A user can sometimes complete login without being allowlisted but then receive `403` on API calls ([user access instructions](https://developer.spotify.com/documentation/web-api/concepts/quota-modes)).
 
-## Obtain the Last.fm key and finish configuration
+## Open-data settings (MusicBrainz and ListenBrainz)
+
+| `.env` setting | Needed? | What it does |
+| --- | --- | --- |
+| `OPEN_DATA_CONTACT` | recommended | A contact URL or email that goes into the User-Agent sent to MusicBrainz and ListenBrainz, as their usage rules ask. Use something you are happy to share, such as the repository URL. |
+| `LISTENBRAINZ_TOKEN` | optional | Your ListenBrainz user token (profile settings on listenbrainz.org). Turns on listen counts for ranking recordings. **Treat it like a password**: it is a full account credential. It is sent only to `api.listenbrainz.org`, never logged, cached or stored in snapshots. Without it the app uses a labelled MusicBrainz popularity proxy. |
+| `PLAYLIST_DATA_DIR` | optional | Where the database and caches live (default `data`, ignored by Git). |
+
+lb-radio, tag radio and the popularity counts used for song matching need no token.
+
+## Legacy: the Last.fm key (not needed)
+
+The old Last.fm discovery path is still in the code but is not used by open-data generation. Last.fm now requires a Pro subscription for the key owner to call its API methods, so skip this section unless you want to experiment with the legacy provider.
 
 1. Sign into Last.fm and [create an API account/key](https://www.last.fm/api/account/create), using `Playlist Garden` as the application name.
 2. After registration, Last.fm displays **Application name**, **API key**, **Shared secret**, and **Registered to**. Use them as follows:
@@ -48,7 +62,7 @@ If `.env` already exists, edit it instead of overwriting it. Keep credentials ou
    LASTFM_API_KEY=your_lastfm_api_key
    ```
 
-4. Restart `pixi run dev` if it is already running so it loads the updated configuration. After connecting Spotify, run `pixi run smoke` as described in [README.md](README.md#run-and-connect) to check both providers.
+4. Restart `pixi run dev` if it is already running so it loads the updated configuration.
 
 **You do not need the Last.fm shared secret.** This app sends only the API key for its public similarity and top-track requests; it does not authenticate your Last.fm account or sign requests. There is no `LASTFM_SHARED_SECRET` setting. Spotify and Last.fm issue separate credentials; the Spotify Client ID cannot be used as a Last.fm key. Keep your actual credentials in the ignored `.env` file, rather than copying them into documentation.
 

@@ -315,3 +315,26 @@ def test_source_choices_and_support_bonus_rescore_offline():
     again = asyncio.run(rescore(only, doc["snapshot"]))
     used = {s for r in again["tracks"] if not r["locked"] for s in r["supported_by_sources"]}
     assert "lb-radio" not in used  # the radio list was not used
+
+
+def test_support_lists_seeds_with_at_least_ten_percent_plus_the_best_one():
+    from types import SimpleNamespace
+
+    from playlist_garden.generate import attribution
+    from playlist_garden.walk import SeedInfo, WalkData
+
+    walk = WalkData(seeds={k: SeedInfo(key=k, name=k.upper(), mbid=k) for k in ("a", "b", "c")})
+    funnel = SimpleNamespace(
+        attribution=(
+            {"X": {"a": 0.80, "b": 0.12, "c": 0.08}, "Y": {"a": 0.06, "b": 0.05, "c": 0.04}},
+            {
+                "X": {"a": ["similarity"], "b": ["lb-radio"], "c": ["tag-radio"]},
+                "Y": {"a": ["similarity"]},
+            },
+        )
+    )
+    got = attribution(walk, funnel, "X")
+    assert got["supported_by_seeds"] == ["A", "B"] and got["supported_by_seed_count"] == 2
+    assert got["supported_by_sources"] == ["lb-radio", "similarity"]  # C is below 10%: not counted
+    assert set(got["seed_shares"]) == {"A", "B", "C"}  # but its share is still shown
+    assert attribution(walk, funnel, "Y")["supported_by_seeds"] == ["A"]  # best one always listed

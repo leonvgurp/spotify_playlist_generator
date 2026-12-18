@@ -166,19 +166,34 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
 TAG_LABELS = {"tags", "tag-radio", "mb-tags"}
 
 
+SUPPORT_MIN_SHARE = 0.10  # a seed "supports" a pick when it carries at least this share of it
+
+
 def attribution(walk, funnel, artist_mbid):
-    """Per-row support: which seeds (with their share of the score) and which data sources."""
+    """Per-row support.
+
+    Definitions (also in the README):
+      * seed_shares: every seed's share of the pick's artist score; they add up to 1.
+      * supported_by_seeds: the seeds whose share is at least SUPPORT_MIN_SHARE (10%), plus the
+        best supporter even when it is below that. Ordered by share.
+      * supported_by_sources: the data behind THOSE seeds' shares (similarity, lb-radio,
+        recording-neighbours, tag-radio, mb-tags; a seed artist's own song says "seed artist").
+    All sources share one ListenBrainz listener population, so several sources agreeing is
+    consistency, not independent confirmation."""
     shares, evidence = getattr(funnel, "attribution", ({}, {}))
     names = {i.mbid: i.name for i in walk.seeds.values() if i.mbid}
     mine = sorted(
-        shares.get(artist_mbid, {}).items(), key=lambda kv: (-kv[1], names.get(kv[0], ""))
+        ((m, s) for m, s in shares.get(artist_mbid, {}).items() if m in names and s > 0),
+        key=lambda kv: (-kv[1], names[kv[0]]),
     )
-    seeds = [(names[m], s) for m, s in mine if m in names and s > 0]
-    sources = sorted({lab for m, _ in mine for lab in evidence.get(artist_mbid, {}).get(m, [])})
+    supporters = [(m, s) for m, s in mine if s >= SUPPORT_MIN_SHARE] or mine[:1]
+    sources = sorted(
+        {lab for m, _ in supporters for lab in evidence.get(artist_mbid, {}).get(m, [])}
+    )
     return {
-        "supported_by_seeds": [n for n, _ in seeds],
-        "supported_by_seed_count": len(seeds),
-        "seed_shares": {n: round(s, 3) for n, s in seeds},
+        "supported_by_seeds": [names[m] for m, _ in supporters],
+        "supported_by_seed_count": len(supporters),
+        "seed_shares": {names[m]: round(s, 3) for m, s in mine},
         "supported_by_sources": sources,
         "supported_by_source_count": len(sources),
     }
