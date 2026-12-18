@@ -592,6 +592,8 @@ def create_app(settings=None):
                     "score",
                     "listens",
                     "spotify_id",
+                    "supported_by_seeds",
+                    "supported_by_sources",
                     "flags",
                 ]
             )
@@ -614,6 +616,8 @@ def create_app(settings=None):
                         r["score"] if r["score"] is not None else "",
                         r.get("listens") or "",
                         r["spotify_id"] or "",
+                        safe("; ".join(r.get("supported_by_seeds", []))),
+                        "; ".join(r.get("supported_by_sources", [])),
                         safe("; ".join(r["flags"])),
                     ]
                 )

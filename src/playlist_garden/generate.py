@@ -90,6 +90,7 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
         await BeamWalk(data).fetch_tags(wanted, walk)
         res = relevance_ex(walk, params, add)
     rel = res.rel
+    funnel.attribution = (res.shares, res.evidence)
     funnel.counts["artists_reached"] = len(walk.hops)
     funnel.counts["artists_scored"] = len(rel)
     roots = {i.mbid for i in walk.seeds.values() if i.mbid}
@@ -148,7 +149,62 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
     return params, locked, add, reserves, chosen
 
 
-def _rows(locked, chosen, add, request):
+def attribution(walk, funnel, artist_mbid):
+    """Per-row support: which seeds (with their share of the score) and which data sources."""
+    shares, evidence = getattr(funnel, "attribution", ({}, {}))
+    names = {i.mbid: i.name for i in walk.seeds.values() if i.mbid}
+    mine = sorted(
+        shares.get(artist_mbid, {}).items(), key=lambda kv: (-kv[1], names.get(kv[0], ""))
+    )
+    seeds = [(names[m], s) for m, s in mine if m in names and s > 0]
+    sources = sorted({lab for m, _ in mine for lab in evidence.get(artist_mbid, {}).get(m, [])})
+    return {
+        "supported_by_seeds": [n for n, _ in seeds],
+        "supported_by_seed_count": len(seeds),
+        "seed_shares": {n: round(s, 3) for n, s in seeds},
+        "supported_by_sources": sources,
+        "supported_by_source_count": len(sources),
+    }
+
+
+def contribution_table(walk, rows):
+    """Per seed: picks it supports, picks where it is the best supporter, and the data it had."""
+    table = []
+    picked = [r for r in rows if not r["locked"]]
+    for info in walk.seeds.values():
+        songs = [
+            {"title": s.title, "found": bool(s.mbid), "neighbour_recordings": len(s.neighbours)}
+            for s in walk.songs.values()
+            if s.seed_key == info.key
+        ]
+        mine = [r for r in picked if info.name in r.get("supported_by_seeds", [])]
+        used = set()
+        if info.mbid and walk.neighbours.get(info.mbid):
+            used.add("tags" if info.fallback == "tags" else "similarity")
+        if any(s["neighbour_recordings"] for s in songs):
+            used.add("recording-neighbours")
+        table.append(
+            {
+                "seed": info.name,
+                "mbid": info.mbid,
+                "has_similarity": bool(info.mbid) and info.has_similarity,
+                "data_used": sorted(used),
+                "artist_neighbours": len(walk.neighbours.get(info.mbid, [])) if info.mbid else 0,
+                "songs": songs,
+                "picks_supported": sum(1 for r in mine if not r["reserve"]),
+                "reserves_supported": sum(1 for r in mine if r["reserve"]),
+                "best_supporter_of": sum(
+                    1 for r in mine if r["supported_by_seeds"][0] == info.name
+                ),
+                "mean_share": round(sum(r["seed_shares"][info.name] for r in mine) / len(mine), 3)
+                if mine
+                else 0.0,
+            }
+        )
+    return table
+
+
+def _rows(locked, chosen, add, request, walk=None, funnel=None):
     ranked = [(p, s) for p, s in chosen]
     body = []
     for i, (pick, score) in enumerate(ranked):
@@ -165,6 +221,7 @@ def _rows(locked, chosen, add, request):
                 "spotify_id": pick.spotify_id,
                 "flags": pick.flags,
                 "locked": False,
+                **(attribution(walk, funnel, pick.artist_mbid) if walk else {}),
                 "reserve": i >= add,
                 "explanation": (
                     "Recording also listened to alongside your songs"
@@ -176,6 +233,14 @@ def _rows(locked, chosen, add, request):
     selected = _ordered([r for r in body if not r["reserve"]], request)
     reserve = [r for r in body if r["reserve"]]
     rows = locked + selected + reserve
+    for r in locked:
+        r.update(
+            supported_by_seeds=[r["artist"]],
+            supported_by_seed_count=1,
+            seed_shares={r["artist"]: 1.0},
+            supported_by_sources=["input"],
+            supported_by_source_count=1,
+        )
     for rank, row in enumerate(rows, 1):
         row["rank"] = rank
         row.setdefault("reserve", False)
@@ -198,6 +263,7 @@ def _document(request, walk, picker, funnel, rows, add, locked, status, message=
             },
             "proxy": PROXY_LABEL,
             "candidate_source": getattr(funnel, "candidate_source", "musicbrainz"),
+            "contributions": contribution_table(walk, rows),
             "warnings": [message] if message else [],
             "notices": getattr(funnel, "notices", []),
         },
@@ -212,7 +278,7 @@ def _document(request, walk, picker, funnel, rows, add, locked, status, message=
 
 
 def _finish(request, walk, picker, funnel, locked, chosen, add):
-    rows = _rows(locked, chosen, add, request)
+    rows = _rows(locked, chosen, add, request, walk, funnel)
     got = sum(1 for r in rows if not r["reserve"] and not r["locked"])
     message = ""
     if got < add:

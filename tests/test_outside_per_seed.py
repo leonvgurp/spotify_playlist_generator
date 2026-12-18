@@ -97,3 +97,12 @@ def test_discount_is_a_request_setting_mapped_to_the_exponent():
     assert make_params(mode="outside").beta == 0.5  # default: sqrt
     assert make_params(mode="outside", discount="sqrt").beta == 0.5
     assert make_params(mode="outside", discount="inverse").beta == 1.0
+
+
+def test_outside_shares_split_between_the_seeds_that_found_an_artist():
+    walk, p = setup()
+    res = outside_per_seed(walk, p, add=12)
+    assert res.shares["Ajazz1"].keys() == {"A"}  # only seed A reaches the jazz artists
+    for shares in res.shares.values():
+        assert abs(sum(shares.values()) - 1.0) < 1e-9
+    assert res.evidence["Ajazz1"]["A"] == ["similarity"]

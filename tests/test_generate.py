@@ -218,3 +218,26 @@ def test_rescore_asking_for_more_than_the_snapshot_holds_reports_a_shortage():
     got = len([r for r in big["tracks"] if not r["reserve"] and not r["locked"]])
     assert 0 < got < 59 and big["shortage"]["wanted"] == 59 and big["shortage"]["got"] == got
     assert "refresh recommendations" in big["shortage"]["message"].lower()
+
+
+def test_rows_say_which_seeds_and_data_support_them_and_the_table_adds_up():
+    _, doc = run(request(mode="combined", count=10))
+    body = [r for r in doc["tracks"] if not r["locked"]]
+    assert all(r["supported_by_seeds"] and r["supported_by_seed_count"] >= 1 for r in body)
+    for r in body:
+        assert abs(sum(r["seed_shares"].values()) - 1.0) < 0.01
+        assert r["supported_by_sources"]
+    locked = [r for r in doc["tracks"] if r["locked"]]
+    assert locked[0]["supported_by_sources"] == ["input"]
+    table = doc["snapshot"]["contributions"]
+    assert table[0]["seed"] == "Seed Band" and table[0]["has_similarity"]
+    assert table[0]["picks_supported"] == len([r for r in body if not r["reserve"]])
+    assert table[0]["best_supporter_of"] == len(body)
+    assert "similarity" in table[0]["data_used"]
+
+
+def test_attribution_survives_an_offline_rescore():
+    _, doc = run(request(mode="combined", count=6))
+    again = asyncio.run(rescore(request(mode="combined", count=6), doc["snapshot"]))
+    rows = [r for r in again["tracks"] if not r["locked"]]
+    assert rows and all(r["supported_by_seeds"] == ["Seed Band"] for r in rows)

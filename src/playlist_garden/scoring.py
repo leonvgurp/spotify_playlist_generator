@@ -7,7 +7,7 @@ ranks), so a popular seed with huge raw scores cannot dominate a niche one.
 import math
 import random
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 RRF_K = 60
 DISCOUNT_BETA = {"sqrt": 0.5, "inverse": 1.0}  # divide by in-degree ** beta
@@ -249,12 +249,8 @@ def mean_distribution(dists):
     return {k: sum(d.get(k, 0.0) for d in dists) / len(dists) for k in keys}
 
 
-def seed_vector(walk, info, params):
-    """One seed's fused, L2-normalised candidate vector.
-
-    Graph mode mixes at score level: (1 - w) * sim(a, c) + w * mean(sim(s, c)), w = song_weight.
-    With no usable songs the profile is the artist alone. Graph and tag rankings are then fused
-    by reciprocal rank."""
+def seed_parts(walk, info, params):
+    """One seed's evidence: graph similarity, mean song distribution, mixed score, tag ranking."""
     graph = path_similarity(walk.neighbours, info.mbid, params.depth)
     dists = seed_songs(walk, info)
     w = params.song_weight if dists else 0.0
@@ -265,7 +261,27 @@ def seed_vector(walk, info, params):
     tag_scores = {
         c: s for c in mixed if c in walk.tags and (s := cosine(mine, tag_vector(walk.tags[c]))) > 0
     }
+    return graph, mean, mixed, tag_scores
+
+
+def seed_vector(walk, info, params):
+    """One seed's fused, L2-normalised candidate vector.
+
+    Graph mode mixes at score level: (1 - w) * sim(a, c) + w * mean(sim(s, c)), w = song_weight.
+    With no usable songs the profile is the artist alone. Graph and tag rankings are then fused
+    by reciprocal rank."""
+    _, _, mixed, tag_scores = seed_parts(walk, info, params)
     return l2_normalize(rrf([mixed] + ([tag_scores] if tag_scores else [])))
+
+
+def evidence_labels(info, in_graph, in_songs):
+    """Which data supports a candidate for this seed (names shown to the user)."""
+    labels = []
+    if in_graph:
+        labels.append("tags" if info.fallback == "tags" else "similarity")
+    if in_songs:
+        labels.append("recording-neighbours")
+    return labels
 
 
 def restart_distribution(walk, info, params):
@@ -299,6 +315,8 @@ class Relevance:
     protected: set  # artists guaranteed a slot (per-seed minimum quota)
     shortlist: list  # artists whose tags are needed (per-seed shortlists, or the top overall)
     notes: list
+    shares: dict = field(default_factory=dict)  # {artist: {seed MBID: share of its score}}
+    evidence: dict = field(default_factory=dict)  # {artist: {seed MBID: [data labels]}}
 
 
 def in_degree(neighbours):
@@ -329,7 +347,7 @@ def outside_per_seed(walk, params, add=0, top_k=None):
     seeds = usable_seeds(walk)
     excluded = {i.mbid for i in seeds} | direct_neighbours(walk)
     deg = in_degree(walk.neighbours)
-    per_seed, short = {}, []
+    per_seed, short, seed_labels = {}, [], {}
     for info in seeds:
         walked = ppr(walk.neighbours, restart_distribution(walk, info, params), params.alpha)
         disc = {
@@ -349,6 +367,7 @@ def outside_per_seed(walk, params, add=0, top_k=None):
             if cos is not None:
                 tag_scores[c] = cos
         per_seed[info.mbid] = rrf([kept] + ([tag_scores] if tag_scores else [])) if kept else {}
+        seed_labels[info.mbid] = evidence_labels(info, True, bool(seed_songs(walk, info)))
     live = {m: s for m, s in per_seed.items() if s}
     notes = []
     spread = seed_spread(walk)
@@ -366,7 +385,33 @@ def outside_per_seed(walk, params, add=0, top_k=None):
     for scores in live.values():
         protected.update(sorted(scores, key=lambda c: (-scores[c], c))[:quota])
     rel = {c: v / top for c, v in fused.items()}
-    return Relevance(rel, protected, list(dict.fromkeys(short)), notes)
+    shares, evidence = {}, {}
+    for c in fused:
+        mine = {m: s[c] for m, s in live.items() if c in s}
+        total = sum(mine.values())
+        shares[c] = {m: v / total for m, v in mine.items()}
+        evidence[c] = {m: seed_labels[m] for m in mine}
+    return Relevance(rel, protected, list(dict.fromkeys(short)), notes, shares, evidence)
+
+
+def in_network_attribution(walk, params, seeds):
+    """{artist: {seed: share of that artist's score}} and the data behind each share.
+
+    A seed's share is its normalised vector entry over the sum across seeds, so shares add to 1.
+    A seed artist's own songs are attributed to that seed alone."""
+    shares, evidence, raw = {}, {}, {}
+    for info in seeds:
+        graph, mean, _, _ = seed_parts(walk, info, params)
+        for c, v in seed_vector(walk, info, params).items():
+            raw.setdefault(c, {})[info.mbid] = v
+            evidence.setdefault(c, {})[info.mbid] = evidence_labels(info, c in graph, c in mean)
+    for c, mine in raw.items():
+        total = sum(mine.values()) or 1.0
+        shares[c] = {m: v / total for m, v in mine.items()}
+    for info in seeds:
+        shares[info.mbid] = {info.mbid: 1.0}
+        evidence[info.mbid] = {info.mbid: ["seed artist"]}
+    return shares, evidence
 
 
 def relevance_ex(walk, params, add=0):
@@ -376,7 +421,8 @@ def relevance_ex(walk, params, add=0):
     if params.exclude_near:
         return outside_per_seed(walk, params, add)
     rel = relevance(walk, params)
-    return Relevance(rel, set(), shortlist(rel, 60), [])
+    shares, evidence = in_network_attribution(walk, params, seeds)
+    return Relevance(rel, set(), shortlist(rel, 60), [], shares, evidence)
 
 
 def relevance(walk, params):

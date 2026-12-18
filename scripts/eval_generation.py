@@ -143,6 +143,16 @@ def show(name, mode, wall, summary, hit_rates, doc, song_lines=()):
         "single": "MusicBrainz single",
         "seed song": "your input song",
     }
+    print("\n  per-seed contribution (picks = selected; reserves in brackets)")
+    for c in snap.get("contributions", []):
+        songs = ", ".join(f"{s['title']}:{s['neighbour_recordings']}" for s in c["songs"]) or "-"
+        print(
+            f"    {c['seed'][:20]:20s} picks {c['picks_supported']:>2} ({c['reserves_supported']}) "
+            f"best-of {c['best_supporter_of']:>2} mean share {c['mean_share']:.2f} | "
+            f"similarity data: {'yes' if c['has_similarity'] else 'NO'} | "
+            f"data: {', '.join(c['data_used']) or 'none'} | artist neighbours {c['artist_neighbours']}"
+            f" | song neighbours {songs}"
+        )
     print(f"\n  {'#':>3} {'artist':24s} {'title':36s} {'source':22s} spotify  flags / notes")
     for r in doc["tracks"]:
         tag = "RESERVE " if r["reserve"] else ("LOCKED " if r["locked"] else "")
@@ -157,6 +167,11 @@ def show(name, mode, wall, summary, hit_rates, doc, song_lines=()):
             f"  {r['rank']:>3} {r['artist'][:24]:24s} {r['title'][:36]:36s} {source:22s} "
             f"{'labs: yes' if r['spotify_id'] else 'labs: no ':9s} {tag}{'; '.join(flags)}"
             + (f"  [{proxy}]" if proxy else "")
+            + (
+                f"  <- {', '.join(r['supported_by_seeds'])} [{', '.join(r['supported_by_sources'])}]"
+                if r.get("supported_by_seeds") and not r["locked"]
+                else ""
+            )
         )
 
 

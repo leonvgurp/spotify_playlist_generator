@@ -18,7 +18,10 @@ SONGS = ["homewrecker", "my body isnt ready", "back to friends", "undressed"]
 
 async def algos(client):
     out = {}
-    for ep, param in (("similar-artists", "artist_mbids"), ("similar-recordings", "recording_mbids")):
+    for ep, param in (
+        ("similar-artists", "artist_mbids"),
+        ("similar-recordings", "recording_mbids"),
+    ):
         r = await client.get(
             f"{LABS}/{ep}/json",
             headers={"User-Agent": USER_AGENT},
@@ -39,9 +42,11 @@ async def main():
         search = await data.mb("artist", query='artist:"sombr"', limit=10)
         print("## MusicBrainz artists matching 'sombr'")
         for a in search["artists"]:
-            print(f"  {a['id']} score={a.get('score')} {a['name']!r} type={a.get('type')} "
-                  f"country={a.get('country')} disamb={a.get('disambiguation')!r}"
-                  f"{'  <-- resolved' if a['id'] == RESOLVED else ''}")
+            print(
+                f"  {a['id']} score={a.get('score')} {a['name']!r} type={a.get('type')} "
+                f"country={a.get('country')} disamb={a.get('disambiguation')!r}"
+                f"{'  <-- resolved' if a['id'] == RESOLVED else ''}"
+            )
         full = await data.mb(f"artist/{RESOLVED}", inc="tags+genres+url-rels+aliases")
         print("tags:", [(t["name"], t["count"]) for t in full.get("tags", [])])
         print("genres:", [(t["name"], t["count"]) for t in full.get("genres", [])])
@@ -58,9 +63,13 @@ async def main():
             except Exception as e:
                 print(f"  {short(a)}: ERROR {type(e).__name__}")
                 continue
-            print(f"  {short(a)}: n={len(rows)}  first={[r.get('name') for r in rows[:4] if 'name' in r]}")
+            print(
+                f"  {short(a)}: n={len(rows)}  first={[r.get('name') for r in rows[:4] if 'name' in r]}"
+            )
 
-        print("\n## sombr's four songs: acr-lookup -> canonical MBID -> similar-recordings per algorithm")
+        print(
+            "\n## sombr's four songs: acr-lookup -> canonical MBID -> similar-recordings per algorithm"
+        )
         rows = await data.acr_lookup([("sombr", t) for t in SONGS])
         for t, r in zip(SONGS, rows):
             if not r:
@@ -70,7 +79,9 @@ async def main():
             counts = {}
             for a in al["similar-recordings"]:
                 try:
-                    res = await data.labs_get("similar-recordings", recording_mbids=canon, algorithm=a)
+                    res = await data.labs_get(
+                        "similar-recordings", recording_mbids=canon, algorithm=a
+                    )
                     counts[short(a)] = len(res)
                 except Exception as e:
                     counts[short(a)] = type(e).__name__
@@ -84,24 +95,43 @@ async def main():
             headers["Authorization"] = f"Token {s.listenbrainz_token}"
         for mode in ("easy", "medium", "hard"):
             r = await client.get(
-                f"{LB}/1/lb-radio/artist/{RESOLVED}", headers=headers,
-                params={"mode": mode, "max_similar_artists": 10, "max_recordings_per_artist": 3,
-                        "pop_begin": 0, "pop_end": 100},
+                f"{LB}/1/lb-radio/artist/{RESOLVED}",
+                headers=headers,
+                params={
+                    "mode": mode,
+                    "max_similar_artists": 10,
+                    "max_recordings_per_artist": 3,
+                    "pop_begin": 0,
+                    "pop_end": 100,
+                },
             )
             body = r.json() if r.content and r.status_code == 200 else {}
-            print(f"  artist radio {mode}: HTTP {r.status_code} type={type(body).__name__} "
-                  f"keys={list(body)[:5] if isinstance(body, dict) else len(body)}")
+            print(
+                f"  artist radio {mode}: HTTP {r.status_code} type={type(body).__name__} "
+                f"keys={list(body)[:5] if isinstance(body, dict) else len(body)}"
+            )
             if r.status_code != 200:
                 print("   body:", r.text[:200].replace(s.listenbrainz_token or "\0", "<token>"))
             elif isinstance(body, dict):
                 n = sum(len(v) for v in body.values() if isinstance(v, list))
                 print(f"   artists in result: {len(body)}, recordings: {n}")
                 for k, v in list(body.items())[:3]:
-                    print("   ", k, [x.get("recording_mbid", "")[:8] for x in v[:3]] if isinstance(v, list) else v)
+                    print(
+                        "   ",
+                        k,
+                        [x.get("recording_mbid", "")[:8] for x in v[:3]]
+                        if isinstance(v, list)
+                        else v,
+                    )
         for tag in ("indie pop", "alt-pop"):
-            r = await client.get(f"{LB}/1/lb-radio/tags", headers=headers,
-                                 params={"tag": tag, "operator": "or", "pop_begin": 0, "pop_end": 100, "count": 10})
-            print(f"  tag radio {tag!r}: HTTP {r.status_code} n={len(r.json()) if r.status_code == 200 and r.content else '-'}")
+            r = await client.get(
+                f"{LB}/1/lb-radio/tags",
+                headers=headers,
+                params={"tag": tag, "operator": "or", "pop_begin": 0, "pop_end": 100, "count": 10},
+            )
+            print(
+                f"  tag radio {tag!r}: HTTP {r.status_code} n={len(r.json()) if r.status_code == 200 and r.content else '-'}"
+            )
 
 
 asyncio.run(main())
