@@ -23,10 +23,12 @@ def walk(base):
             yield Path(dirpath) / name
 
 
-def main():
-    token = (dotenv_values(ROOT / ".env").get("LISTENBRAINZ_TOKEN") or "").strip()
+def main(name="LISTENBRAINZ_TOKEN"):
+    print(f"\n=== {name} ===")
+    token = (dotenv_values(ROOT / ".env").get(name) or "").strip()
     if not token:
-        raise SystemExit("No token in .env: nothing to scan for.")
+        print("not set in .env: nothing to scan for.")
+        return
     needle = token.encode()
     targets = {
         "repo working tree": [ROOT],
@@ -87,4 +89,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    for secret in ("LISTENBRAINZ_TOKEN", "LASTFM_API_KEY"):
+        main(secret)

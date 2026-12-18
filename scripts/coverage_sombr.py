@@ -9,7 +9,7 @@ import re
 import httpx
 
 from playlist_garden.config import Settings
-from playlist_garden.open_data import LABS, MB, USER_AGENT, OpenData
+from playlist_garden.open_data import LABS, USER_AGENT, OpenData
 
 LB = "https://api.listenbrainz.org"
 RESOLVED = "502cf908-9921-48bc-bf0e-265c881c0156"
