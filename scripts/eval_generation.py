@@ -105,7 +105,18 @@ def show(name, mode, wall, summary, hit_rates, doc, song_lines=()):
         )
     lb = summary.get("listenbrainz:popularity")
     if lb:
-        print(f"  ListenBrainz: {lb['calls']} calls, response time {lb['time_s']}s")
+        why = {
+            k.split(":", 1)[1]: v
+            for k, v in doc["snapshot"]["funnel"]["dropped"].items()
+            if k.startswith("listenbrainz_popularity:")
+        }
+        print(
+            f"  ListenBrainz popularity: {lb['calls']} calls, response time {lb['time_s']}s "
+            f"(p50 {lb['p50_s']}s, p95 {lb['p95_s']}s), paused for the rate limit {lb['wait_s']}s, "
+            f"queued for a slot {c.get('listenbrainz_popularity_queue_s', 0)}s; "
+            f"lookups used {c.get('listenbrainz_artists', 0)}, fell back "
+            f"{c.get('listenbrainz_fallback_artists', 0)}; reasons {why or 'none'}"
+        )
     print(
         "  labs: "
         + ", ".join(
@@ -239,6 +250,11 @@ async def main():
     ap.add_argument("--custom", default="", help='"Artist A; Artist B:Song 1|Song 2"')
     ap.add_argument("--name", default="custom")
     ap.add_argument(
+        "--clear-lb-cache",
+        action="store_true",
+        help="delete only the cached ListenBrainz popularity entries (the MusicBrainz cache stays)",
+    )
+    ap.add_argument(
         "--fresh-cache", action="store_true", help="delete the MusicBrainz cache first (cold run)"
     )
     args = ap.parse_args()
@@ -261,6 +277,9 @@ async def main():
     if args.fresh_cache:
         path.unlink(missing_ok=True)
     cache, limiter = DiskCache(path), RateLimiter(1.05)
+    if args.clear_lb_cache:
+        cache.db.execute("DELETE FROM cache WHERE key LIKE '[\"lbpop\"%'")
+        cache.db.commit()
     results = []
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
         for name in [s.strip() for s in args.sets.split(",")]:

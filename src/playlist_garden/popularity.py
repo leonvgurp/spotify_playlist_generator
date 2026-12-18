@@ -14,6 +14,7 @@ Failure policy:
 import asyncio
 import json
 import time
+from collections import Counter
 
 import httpx
 
@@ -39,6 +40,12 @@ class ListenBrainzPopularity:
         self.stopped = False  # no further calls this run
         self.notes: list[str] = []
         self.calls = self.hits = self.fallbacks = 0
+        # Why lookups failed or were slow: aggregated by reason, plus the first few raw events
+        # (status, exception type, seconds, Retry-After, attempt). Public facts only.
+        self.reasons: Counter = Counter()
+        self.events: list[dict] = []
+        self.sleep_s = 0.0  # time spent pausing for the rate limit (not response time)
+        self.queue_s = 0.0  # time spent waiting for a free slot (not response time)
         self._slots = asyncio.Semaphore(concurrency)
         self._pause_until = 0.0
 
@@ -48,6 +55,20 @@ class ListenBrainzPopularity:
     @property
     def enabled(self):
         return bool(self._token) and not self.stopped and time.time() >= self.blocked_until
+
+    def _event(self, reason, elapsed, status=None, error=None, retry_after=None):
+        self.reasons[reason] += 1
+        if len(self.events) < 60:
+            self.events.append(
+                {
+                    "reason": reason,
+                    "status": status,
+                    "exception": error,
+                    "elapsed_s": round(elapsed, 2),
+                    "retry_after": retry_after,
+                    "attempt": 1,  # lookups are never retried
+                }
+            )
 
     def _note(self, text):
         if text not in self.notes:
@@ -83,11 +104,16 @@ class ListenBrainzPopularity:
                 return value
         if not self.enabled:
             return None
+        queued = time.perf_counter()
         async with self._slots:
+            self.queue_s += time.perf_counter() - queued
             if not self.enabled:
                 return None
             wait = self._pause_until - time.monotonic()
             if wait > 0:
+                self.sleep_s += min(wait, 15)
+                if self.metrics is not None:
+                    self.metrics.wait["listenbrainz:popularity"] += min(wait, 15)
                 await asyncio.sleep(min(wait, 15))
             started = time.perf_counter()
             self.calls += 1
@@ -97,14 +123,24 @@ class ListenBrainzPopularity:
                     headers={"Authorization": f"Token {self._token}", "User-Agent": USER_AGENT},
                     timeout=30,
                 )
-            except httpx.HTTPError:
+            except httpx.HTTPError as error:
                 self.fallbacks += 1
+                kind = "timeout" if isinstance(error, httpx.TimeoutException) else "network"
+                self._event(kind, time.perf_counter() - started, error=type(error).__name__)
                 return None
             finally:
+                elapsed = time.perf_counter() - started
                 if self.metrics is not None:
-                    self.metrics.record("listenbrainz:popularity", time.perf_counter() - started)
+                    self.metrics.record("listenbrainz:popularity", elapsed)
             self._read_limits(response)
             status = response.status_code
+            if status != 200 or elapsed > 5:
+                self._event(
+                    f"http_{status}" if status != 200 else "slow_ok",
+                    elapsed,
+                    status=status,
+                    retry_after=response.headers.get("Retry-After"),
+                )
             if status in (401, 403):
                 self.stopped = True
                 self._note("ListenBrainz token rejected; using the popularity proxy instead.")
@@ -127,6 +163,7 @@ class ListenBrainzPopularity:
                 rows = self.compact(response.json())
             except (ValueError, KeyError, TypeError):
                 self.fallbacks += 1
+                self._event("bad_response", elapsed, status=status)
                 return None
         if self.cache:
             self.cache.put(json.dumps(key), rows)

@@ -219,6 +219,13 @@ class RecordingPicker:
         names = {p.artist_mbid: p.artist for p, _ in chosen}
         results = await asyncio.gather(*(pop.top_recordings(m) for m in artists))
         items = []
+        failed = sum(1 for rows in results if rows is None)
+        if artists and failed / len(artists) > 0.25 and pop.reasons:
+            reason, n = pop.reasons.most_common(1)[0]
+            pop._note(
+                f"ListenBrainz listens could not be fetched for {failed} of {len(artists)} artists "
+                f"(mostly: {reason.replace('_', ' ')}); those fell back to MusicBrainz singles."
+            )
         for mbid, rows in zip(artists, results):
             if rows is None:
                 self.funnel.counts["listenbrainz_fallback_artists"] += 1

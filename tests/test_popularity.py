@@ -377,3 +377,40 @@ def test_candidate_source_auto_follows_the_token_and_is_recorded_in_the_snapshot
     forced = request.model_copy(update={"candidate_source": "listenbrainz"})
     doc = run(generate(World(), forced, popularity=off))
     assert any("unavailable" in n for n in doc["snapshot"]["notices"])
+
+
+# --- diagnostics: the reason for every fallback, and one notice above 25% -------------------------
+def test_fallback_reasons_are_recorded_and_a_notice_names_the_dominant_one():
+    def handler(request):
+        if request.url.path.endswith("good"):
+            return httpx.Response(200, json=REAL_RESPONSE)
+        return httpx.Response(503, headers={"Retry-After": "7"})
+
+    pop = pop_for(handler)
+    picker = RecordingPicker(FakeData(), Funnel(), popularity=pop)
+    chosen = [
+        (pick(f"T{i}", "single").model_copy(update={"artist_mbid": m}), 1.0)
+        for i, m in enumerate(["good", "x", "y", "z"])
+    ]
+    run(picker.refine(chosen))
+    assert pop.reasons["http_503"] == 3
+    event = pop.events[0]
+    assert event["status"] == 503 and event["retry_after"] == "7" and event["attempt"] == 1
+    assert not contains(json.dumps(pop.events), FAKE)  # nothing secret in the diagnostics
+    assert any("3 of 4 artists" in n and "http 503" in n for n in pop.notes)
+
+
+def test_no_notice_when_few_lookups_fall_back():
+    def handler(request):
+        if request.url.path.endswith("bad"):
+            return httpx.Response(502)
+        return httpx.Response(200, json=REAL_RESPONSE)
+
+    pop = pop_for(handler)
+    picker = RecordingPicker(FakeData(), Funnel(), popularity=pop)
+    chosen = [
+        (pick(f"T{i}", "single").model_copy(update={"artist_mbid": m}), 1.0)
+        for i, m in enumerate(["a", "b", "c", "bad"])
+    ]
+    run(picker.refine(chosen))
+    assert pop.reasons["http_502"] == 1 and not pop.notes

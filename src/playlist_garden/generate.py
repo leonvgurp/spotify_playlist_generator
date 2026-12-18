@@ -301,6 +301,7 @@ def _document(request, walk, picker, funnel, rows, add, locked, status, message=
             "proxy": PROXY_LABEL,
             "candidate_source": getattr(funnel, "candidate_source", "musicbrainz"),
             "contributions": contribution_table(walk, rows),
+            "listenbrainz_events": getattr(funnel, "lb_events", []),
             "warnings": [message] if message else [],
             "notices": getattr(funnel, "notices", []),
         },
@@ -380,6 +381,12 @@ async def generate(
     params, locked, add, reserves, chosen = await _rank_and_pick(
         request, walk, picker, data, False, funnel
     )
+    if popularity is not None:
+        for reason, count in popularity.reasons.items():
+            funnel.dropped[f"listenbrainz_popularity:{reason}"] += count
+        funnel.lb_events = popularity.events  # status / exception / seconds / Retry-After / attempt
+        funnel.counts["listenbrainz_popularity_sleep_s"] = round(popularity.sleep_s)
+        funnel.counts["listenbrainz_popularity_queue_s"] = round(popularity.queue_s)
     if lb is not None:
         funnel.notices = funnel.notices + lb.notes
         for reason, count in lb.events.items():
