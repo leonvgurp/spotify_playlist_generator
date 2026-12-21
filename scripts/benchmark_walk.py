@@ -322,6 +322,7 @@ async def bench(args):
         raise SystemExit("No Spotify token in data/: connect through the app, then rerun.")
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
         spotify = Spotify(settings, store, client)
+        spotify.quota.default_source = "script"
         if args.sparse_only:
             return await add_sparse(spotify, OpenData(client, contact=CONTACT))
         if args.prepare:

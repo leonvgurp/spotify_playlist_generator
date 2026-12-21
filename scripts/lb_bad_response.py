@@ -15,7 +15,6 @@ import httpx
 from playlist_garden.config import Settings
 from playlist_garden.popularity import API, USER_AGENT, ListenBrainzPopularity
 
-
 PACE = float(sys.argv[2]) if len(sys.argv) > 2 else 0.3
 
 

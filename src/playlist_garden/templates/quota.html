@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="csrf" content="{{ csrf }}" />
+    <title>Spotify quota · Playlist Garden</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/static/quota.css" />
+    <script src="/static/quota.js" defer></script>
+  </head>
+  <body>
+    <header class="bar">
+      <a href="/" class="brand">♫ Playlist Garden</a>
+      <h1>Spotify quota</h1>
+      <span class="note">Counts only our own requests. Spotify publishes no quota size or window, so every limit below is learned from outcomes. This page never calls Spotify.</span>
+    </header>
+    <main>
+      <section id="banner" class="banner" role="status" aria-live="polite">Loading…</section>
+      <p id="summary" class="summary"></p>
+
+      <section>
+        <div class="row">
+          <h2>Sliding-window usage, last 48 hours</h2>
+          <label class="toggle"><input type="radio" name="unit" value="units" checked /> units</label>
+          <label class="toggle"><input type="radio" name="unit" value="calls" /> calls</label>
+        </div>
+        <svg id="history" class="chart" role="img" aria-labelledby="history-title" viewBox="0 0 900 320" preserveAspectRatio="xMidYMid meet">
+          <title id="history-title">Units used in the trailing window over the last 48 hours, with quota errors and limit markers</title>
+        </svg>
+        <p class="legend" id="history-legend"></p>
+      </section>
+
+      <section>
+        <h2>Now against the markers</h2>
+        <svg id="gauge" class="chart short" role="img" aria-label="Bar gauge of usage now against the markers" viewBox="0 0 900 90" preserveAspectRatio="xMidYMid meet"></svg>
+      </section>
+
+      <section>
+        <h2>Forecast, next window with no new calls</h2>
+        <svg id="forecast" class="chart" role="img" aria-labelledby="forecast-title" viewBox="0 0 900 260" preserveAspectRatio="xMidYMid meet">
+          <title id="forecast-title">Units in the window falling as old requests age out</title>
+        </svg>
+        <form id="plan" class="inline">
+          <strong>Planned run</strong>
+          <label>search <input name="search" type="number" min="0" value="0" /></label>
+          <label>tracks <input name="tracks" type="number" min="0" value="0" /></label>
+          <label>artists <input name="artists" type="number" min="0" value="0" /></label>
+          <label>playlist writes <input name="playlists-write" type="number" min="0" value="0" /></label>
+          <button type="submit">Check</button>
+        </form>
+        <p id="plan-result" class="summary" role="status"></p>
+      </section>
+
+      <section>
+        <h2>Groups</h2>
+        <table id="groups"><thead><tr><th>Group</th><th>Units in window</th><th>Calls</th><th>Last status</th><th>Peak per second</th></tr></thead><tbody></tbody></table>
+      </section>
+
+      <section>
+        <h2>Quota errors</h2>
+        <table id="trips"><thead><tr><th>Time</th><th>Group</th><th>Reason</th><th>Retry-After</th><th>Unblocked</th><th>Usage at trip (interval)</th><th>Confidence</th></tr></thead><tbody></tbody></table>
+        <p id="rates" class="summary"></p>
+        <div id="hypothesis" class="box"></div>
+      </section>
+
+      <section>
+        <h2>Data table (chart fallback)</h2>
+        <details><summary>Show the numbers behind the history chart</summary><table id="history-table"><thead><tr><th>Time</th><th>Window total</th></tr></thead><tbody></tbody></table></details>
+      </section>
+
+      <section class="two">
+        <form id="settings" class="box">
+          <h2>Settings</h2>
+          <label>Window (hours) <input name="window_hours" type="number" step="0.5" min="0.1" /></label>
+          <label>Margin below the ceiling <input name="margin" type="number" step="0.05" min="0" max="0.95" /></label>
+          <label>Export reserve (units) <input name="export_reserve" type="number" min="0" /></label>
+          <label>Pacing, requests per second <input name="rate_per_s" type="number" step="0.5" min="0.5" /></label>
+          <label>Requests in flight <input name="in_flight" type="number" min="1" /></label>
+          <label>Search units per request (assumed) <input name="search_units" type="number" min="0" /></label>
+          <label>Playlist add counts <select name="playlist_items"><option value="per_request">1 per request (assumed)</option><option value="per_item">1 per song</option></select></label>
+          <button type="submit">Save settings</button>
+          <p id="settings-msg" class="note" role="status"></p>
+        </form>
+        <form id="manual" class="box">
+          <h2>Usage outside this app</h2>
+          <label>Date and time <input name="when" type="datetime-local" required /></label>
+          <label>Group <select name="group"></select></label>
+          <label>Units <input name="units" type="number" min="1" required /></label>
+          <label>Note <input name="note" maxlength="200" /></label>
+          <button type="submit">Add</button>
+          <p id="manual-msg" class="note" role="status"></p>
+          <p><a href="/api/quota/ledger.csv">Download the ledger (CSV)</a></p>
+        </form>
+      </section>
+    </main>
+  </body>
+</html>

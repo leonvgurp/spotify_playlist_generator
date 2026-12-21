@@ -29,6 +29,8 @@ dev = "uvicorn playlist_garden.app:app --host 127.0.0.1 --port 8000 --reload"
 test = "pytest -q"
 lint = "ruff check src tests"
 smoke = "python -m playlist_garden.smoke"
+quota = "python -m playlist_garden.quota"
+quota-demo = "python scripts/quota_demo.py"
 
 [tool.ruff]
 line-length = 100

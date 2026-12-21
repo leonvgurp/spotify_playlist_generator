@@ -37,6 +37,7 @@ from .models import (
 from .open_data import DiskCache, OpenData, RateLimiter
 from .popularity import ListenBrainzPopularity
 from .providers import LastFM, ProviderError, Spotify, artist_from, track_from
+from .quota import GROUPS
 from .recommendations import ShortageError, document, select
 from .resolve_inputs import resolve_artist, resolve_song
 from .store import Store
@@ -68,6 +69,7 @@ def create_app(settings=None):
         ):
             app.state.open_client = open_client
             app.state.spotify = Spotify(settings, store, client)
+            app.state.quota = app.state.spotify.quota  # one ledger, one block state
             app.state.lastfm = LastFM(settings, client)
             yield
             for task in app.state.tasks:
@@ -120,11 +122,14 @@ def create_app(settings=None):
 
     def spotify_block():
         """When Spotify will be reachable again, if a 429 blocked it. No credentials involved."""
-        block = app.state.store.get("spotify_block") or {}
-        remaining = block.get("until", 0) - time.time()
+        block = app.state.quota.block()
+        legacy = app.state.store.get("spotify_block") or {}  # mirrored; may be set by older code
+        until = max(block["until"] if block else 0, legacy.get("until", 0))
+        remaining = until - time.time()
         if remaining <= 0:
             return None
-        return {"until": block["until"], "kind": block.get("kind", ""), "seconds": int(remaining)}
+        kind = (block or legacy).get("kind", "")
+        return {"until": until, "kind": kind, "seconds": int(remaining)}
 
     def open_data(interactive=False):
         """interactive: a person is waiting, so fail after two short tries with a clear message
@@ -300,6 +305,51 @@ def create_app(settings=None):
                 404, "Job not found. A server restart cancels unfinished generations."
             )
         return app.state.jobs[job_id]
+
+    # ---- Spotify quota meter (reads our own ledger; never calls Spotify) ------------------------
+    @app.get("/quota", response_class=HTMLResponse)
+    async def quota_page(request: Request):
+        return templates.TemplateResponse(
+            request=request, name="quota.html", context={"csrf": app.state.csrf}
+        )
+
+    @app.get("/api/quota/state")
+    async def quota_state():
+        return app.state.quota.state()
+
+    @app.get("/api/quota/forecast")
+    async def quota_forecast():
+        return {"forecast": app.state.quota.forecast()}
+
+    @app.post("/api/quota/project")
+    async def quota_project(payload: dict):
+        planned = {}
+        for group, value in (payload.get("planned") or {}).items():
+            if group not in GROUPS:
+                raise ValueError("Unknown group.")
+            planned[group] = max(0, int(value))
+        return app.state.quota.project(planned)
+
+    @app.post("/api/quota/settings")
+    async def quota_settings(payload: dict):
+        app.state.quota.set_settings(payload)
+        return app.state.quota.state()
+
+    @app.post("/api/quota/manual")
+    async def quota_manual(payload: dict):
+        stamp = float(payload.get("ts") or time.time())
+        app.state.quota.add_manual(
+            stamp, str(payload.get("group", "")), payload.get("units"), str(payload.get("note", ""))
+        )
+        return app.state.quota.state()
+
+    @app.get("/api/quota/ledger.csv")
+    async def quota_csv():
+        return Response(
+            app.state.quota.csv(),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="spotify-quota-ledger.csv"'},
+        )
 
     # ---- Spotify-free generation (MusicBrainz + ListenBrainz labs only) -----------------------
     @app.post("/api/open/resolve")

@@ -12,6 +12,8 @@ import httpx
 
 from .matching import normalized
 from .models import Artist, Track
+from .quota import Blocked, Quota
+from .quota.units import is_auth
 
 logger = logging.getLogger(__name__)
 MAX_429_RETRIES = 4
@@ -70,16 +72,33 @@ class ProviderHTTPError(ProviderError):
         super().__init__(f"{provider} returned HTTP {status}. Reconnect or try again later.")
 
 
-async def request_json(client, method, url, *, provider, **kwargs):
+async def request_json(client, method, url, *, provider, quota=None, **kwargs):
     """Retry reads only. Writes with uncertain outcomes must be reconciled first.
 
     A 429 means the request was not processed, so it is retried on any method, honouring
     Retry-After, up to MAX_429_RETRIES times. A quota error is never retried."""
     transport_attempts = 0
     for attempt in range(MAX_429_RETRIES + 1):
+        if quota is not None:
+            # The single choke point for Spotify: refused while blocked, paced, and every
+            # request that is actually sent lands in the ledger (including each retry).
+            if not is_auth(url):
+                try:
+                    quota.guard(method, url)
+                except Blocked as blocked:
+                    cls = ProviderQuotaExceeded if blocked.kind == "quota" else ProviderRateLimited
+                    raise cls(
+                        provider, max(0.0, blocked.until - time.time()), blocked.reason
+                    ) from None
         try:
-            response = await client.request(method, url, **kwargs)
+            if quota is not None:
+                async with quota.slot():
+                    response = await client.request(method, url, **kwargs)
+            else:
+                response = await client.request(method, url, **kwargs)
         except httpx.RequestError:
+            if quota is not None:
+                quota.record(method, url, status=0, uncertain=True, params=kwargs.get("params"), json_body=kwargs.get("json"))  # fmt: skip
             if method == "GET" and transport_attempts < 2:
                 transport_attempts += 1
                 await asyncio.sleep(0.5 * transport_attempts)
@@ -94,6 +113,8 @@ async def request_json(client, method, url, *, provider, **kwargs):
                 reason = error_reason(response.json())
             except ValueError:
                 reason = ""
+            if quota is not None:
+                quota.record(method, url, status=429, reason=reason, retry_after=delay, params=kwargs.get("params"), json_body=kwargs.get("json"))  # fmt: skip
             # Logged so the next 429 is diagnosable; error bodies carry no credentials.
             logger.warning(
                 "%s 429 reason=%r retry_after=%s body=%.500s",
@@ -108,6 +129,8 @@ async def request_json(client, method, url, *, provider, **kwargs):
                 await asyncio.sleep(delay)
                 continue
             raise ProviderRateLimited(provider, delay, reason)
+        if quota is not None:
+            quota.record(method, url, status=response.status_code, params=kwargs.get("params"), json_body=kwargs.get("json"))  # fmt: skip
         if response.status_code >= 500 and method == "GET" and attempt < 2:
             await asyncio.sleep(attempt + 1)
             continue
@@ -153,9 +176,13 @@ class Spotify:
     base = "https://api.spotify.com/v1"
     token_url = "https://accounts.spotify.com/api/token"
 
-    def __init__(self, settings, store, client):
+    def __init__(self, settings, store, client, quota=None):
         self.settings, self.store, self.client = settings, store, client
         self.token_lock = asyncio.Lock()
+        # Every request goes through this ledger (data/quota.sqlite3, next to the store). The
+        # quota meter owns the block state; an old `spotify_block` store record is adopted once.
+        self.quota = quota or Quota.open(store.path.parent)
+        self.quota.import_legacy_block(store.get("spotify_block"))
 
     def authorization_url(self):
         if not self.settings.spotify_client_id:
@@ -201,6 +228,7 @@ class Spotify:
             "POST",
             self.token_url,
             provider="Spotify authorization",
+            quota=self.quota,
             data={
                 "grant_type": "authorization_code",
                 "code": code,
@@ -223,6 +251,7 @@ class Spotify:
                     "POST",
                     self.token_url,
                     provider="Spotify authorization",
+                    quota=self.quota,
                     data={
                         "grant_type": "refresh_token",
                         "refresh_token": token["refresh_token"],
@@ -235,13 +264,9 @@ class Spotify:
             return token["access_token"]
 
     async def call(self, method, path, **kwargs):
-        # Circuit breaker: a stored block (from a 429) is honoured until it expires, so scripts
-        # and the app cannot extend a penalty by retrying.
-        block = self.store.get("spotify_block") or {}
-        remaining = block.get("until", 0) - time.time()
-        if remaining > 0:
-            cls = ProviderQuotaExceeded if block.get("kind") == "quota" else ProviderRateLimited
-            raise cls("Spotify", remaining)
+        # Circuit breaker: the quota ledger holds the block (from a 429) until it expires, so
+        # scripts and the app cannot extend a penalty by retrying. `request_json` calls
+        # `quota.guard` before every request, so a blocked call never reaches Spotify.
         for attempt in range(2):
             token = await self.access_token(force=attempt == 1)
             try:
@@ -250,14 +275,17 @@ class Spotify:
                     method,
                     self.base + path,
                     provider="Spotify",
+                    quota=self.quota,
                     headers={"Authorization": f"Bearer {token}"},
                     **kwargs,
                 )
             except ProviderRateLimited as exc:
                 kind = "quota" if isinstance(exc, ProviderQuotaExceeded) else "rate"
+                until = time.time() + exc.retry_after
+                self.quota.set_block(until, kind, exc.reason)
+                # Mirrored for the status display only; the ledger is the source of truth.
                 self.store.put(
-                    "spotify_block",
-                    {"until": time.time() + exc.retry_after, "kind": kind, "reason": exc.reason},
+                    "spotify_block", {"until": until, "kind": kind, "reason": exc.reason}
                 )
                 raise
             except ProviderHTTPError as exc:

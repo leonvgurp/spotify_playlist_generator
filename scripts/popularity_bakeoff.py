@@ -56,6 +56,7 @@ async def main():
         raise SystemExit("No Spotify token in data/: connect through the app, then rerun.")
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
         spotify = Spotify(settings, store, client)
+        spotify.quota.default_source = "script"
         data = OpenData(client)
         totals = {"A": [0, 0], "B": [0, 0], "C": [0]}
         for name in names:
