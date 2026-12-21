@@ -23,9 +23,29 @@ def walk(base):
             yield Path(dirpath) / name
 
 
+def spotify_token():
+    """The Spotify access token from the app's own store (its one legitimate home)."""
+    import json
+    import sqlite3
+
+    path = ROOT / "data" / "playlist.sqlite3"
+    if not path.exists():
+        return ""
+    row = (
+        sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        .execute("SELECT value FROM kv WHERE key='token'")
+        .fetchone()
+    )
+    return (json.loads(row[0]).get("access_token") or "") if row else ""
+
+
 def main(name="LISTENBRAINZ_TOKEN"):
     print(f"\n=== {name} ===")
-    token = (dotenv_values(ROOT / ".env").get(name) or "").strip()
+    token = (
+        spotify_token()
+        if name == "SPOTIFY_ACCESS_TOKEN"
+        else (dotenv_values(ROOT / ".env").get(name) or "").strip()
+    )
     if not token:
         print("not set in .env: nothing to scan for.")
         return
@@ -55,6 +75,8 @@ def main(name="LISTENBRAINZ_TOKEN"):
                         continue
                     seen.add(real)
                     scanned += 1
+                    if real.name.startswith("playlist.sqlite3"):
+                        continue  # the store is where the Spotify token legitimately lives
                     if needle in real.read_bytes() and real != (ROOT / ".env").resolve():
                         hits.append(str(path))  # .env is the one place the token belongs
                 except OSError:
@@ -89,5 +111,5 @@ def main(name="LISTENBRAINZ_TOKEN"):
 
 
 if __name__ == "__main__":
-    for secret in ("LISTENBRAINZ_TOKEN", "LASTFM_API_KEY"):
+    for secret in ("LISTENBRAINZ_TOKEN", "LASTFM_API_KEY", "SPOTIFY_ACCESS_TOKEN"):
         main(secret)
