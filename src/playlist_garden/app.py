@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import compliance
 from .config import Settings
 from .convert import NotAvailable
 from .discovery import Discovery
@@ -45,6 +46,8 @@ from .replay import compare as replay_compare
 from .replay import offline as replay_offline
 from .replay import rows_of as replay_rows
 from .resolve_inputs import resolve_artist, resolve_song
+from .review import ReviewFiles
+from .secure import Vault
 from .store import Store
 from .walk import WalkData
 
@@ -57,11 +60,22 @@ def create_app(settings=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        store = Store(settings.data_dir)
+        store = Store(settings.data_dir, Vault(settings.key_file))
         csrf = store.get("csrf") or secrets.token_urlsafe(32)
         store.put("csrf", csrf)
         app.state.store, app.state.csrf = store, csrf
-        app.state.registry = Registry(store)
+        app.state.registry = Registry(store, settings.spotify_data_ttl_days)
+        # Expired Spotify-derived rows and old review files go at startup; any compliance FAIL is
+        # a warning in the server log (never in the UI).
+        app.state.registry.purge_expired()
+        ReviewFiles(settings.data_dir, store.vault, settings.review_file_ttl_hours).purge()
+        try:
+            results = compliance.check(settings, store, app.state.registry)
+            for name, ok, detail, _ in results:
+                if not ok:
+                    logger.warning("compliance FAIL: %s %s", name, detail)
+        except Exception:  # a broken check must never stop the app
+            logger.exception("compliance check could not run")
         app.state.jobs, app.state.tasks = {}, set()
         app.state.mutation_lock = asyncio.Lock()
         app.state.mb_limiter = RateLimiter(1.05)
@@ -209,6 +223,7 @@ def create_app(settings=None):
     async def disconnect():
         app.state.store.delete("token")
         app.state.store.clear_account_exports(settings.data_dir / "exports")
+        app.state.registry.purge_spotify_derived()  # nothing learned through the Spotify API stays
         return {"connected": False}
 
     @app.get("/api/search")

@@ -24,19 +24,16 @@ def walk(base):
 
 
 def spotify_token():
-    """The Spotify access token from the app's own store (its one legitimate home)."""
-    import json
-    import sqlite3
+    """The Spotify access token from the app's own (encrypted) store: its one legitimate home."""
+    from playlist_garden.config import Settings
+    from playlist_garden.secure import Vault
+    from playlist_garden.store import Store
 
-    path = ROOT / "data" / "playlist.sqlite3"
+    settings = Settings.load()
+    path = Path(settings.data_dir) / "playlist.sqlite3"
     if not path.exists():
         return ""
-    row = (
-        sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-        .execute("SELECT value FROM kv WHERE key='token'")
-        .fetchone()
-    )
-    return (json.loads(row[0]).get("access_token") or "") if row else ""
+    return (Store(Path(settings.data_dir), Vault(settings.key_file)).get("token") or {}).get("access_token") or ""  # fmt: skip
 
 
 def main(name="LISTENBRAINZ_TOKEN"):

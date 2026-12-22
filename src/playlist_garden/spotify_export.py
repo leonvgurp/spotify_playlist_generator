@@ -19,12 +19,15 @@ import json
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from math import ceil
 from pathlib import Path
 
+from . import compliance
+from .ailog import DOC, Refused, append_entry, stage_units
 from .export import Exporter
 from .providers import ProviderError, ProviderQuotaExceeded
+from .review import ReviewFiles
 from .spotify_pick import Recording, candidate_from, gate, pick
 
 VERIFY = ("all", "exceptions", "off")
@@ -328,17 +331,28 @@ class SpotifyExport:
 
     # --- 4. create and fill ------------------------------------------------------------------------------
     async def run(self, doc, reserves=None, no_refill=False, verify="all", yes=False):
-        state = doc.setdefault("export", {})
+        """Resolve, verify, then write. Spotify-derived ids and the playlist link are kept ONLY in
+        the encrypted export record (and the registry); the generation document gets status and
+        codes, never an id or link."""
+        gid = doc["id"]
+        private = self.store.export_record(gid)
+        public = doc.setdefault("export", {})
         title = doc["request"]["title"]
         if not title.strip():
             raise ValueError("Enter a playlist title first.")
         started = datetime.now().timestamp()
-        if state.get("status") in {"creating", "uncertain"} and not state.get("playlist_id"):
+        if private.get("status") in {"creating", "uncertain"} and not private.get("playlist_id"):
             raise ProviderError("Spotify may have created the playlist before the connection failed. Check Spotify, attach its link (recover), or reset the attempt.")  # fmt: skip
+
+        def persist():
+            self.store.save_export_record(gid, private)
+            public.update(status=private.get("status"), unblock_ts=private.get("unblock_ts"))
+            self.store.save(doc)
+
         try:
-            if state.get("status") not in ("resolved", "writing", "paused-quota") or "rows" not in state:  # fmt: skip
+            if private.get("status") not in ("resolved", "writing", "paused-quota") or "rows" not in private:  # fmt: skip
                 final, drops = await self.resolve(doc, reserves, no_refill, verify, yes)
-                state.update(
+                private.update(
                     status="resolved",
                     rows=[
                         {
@@ -356,19 +370,22 @@ class SpotifyExport:
                     ],  # fmt: skip
                     dropped=drops,
                 )
+                public["dropped"] = drops  # reason codes and MBIDs only
+                public["rows"] = [{k: r[k] for k in ("rank", "mbid", "how", "status", "chosen_by", "passed", "flags", "tag")} for r in private["rows"]]  # fmt: skip
                 self.labels = {f.row.get("recording_mbid"): f.labels for f in final if f.labels}
-                self.store.save(doc)
-            uris = [uri(r["spotify_id"]) for r in state["rows"]]
-            await Exporter(self.store, self.spotify).write(doc, title, uris)
+                persist()
+            uris = [uri(r["spotify_id"]) for r in private["rows"]]
+            await Exporter(self.store, self.spotify).write(doc, title, uris, state=private, persist=persist)  # fmt: skip
         except ProviderQuotaExceeded as exc:
-            state["status"] = "paused-quota" if "rows" in state else "quota-stopped"
-            state["unblock_ts"] = datetime.now().timestamp() + exc.retry_after
-            self.store.save(doc)
+            private["status"] = "paused-quota" if "rows" in private else "quota-stopped"
+            private["unblock_ts"] = datetime.now().timestamp() + exc.retry_after
+            persist()
             raise
-        state["status"] = "complete"
-        state["summary"] = self.summary(state, started)
-        self.store.save(doc)
-        return state
+        private["status"] = "complete"
+        private["summary"] = self.summary(private, started)
+        public["summary"] = {k: v for k, v in private["summary"].items() if k not in ("playlist_url", "search_resolved")}  # fmt: skip
+        persist()
+        return private
 
     def summary(self, state, started):
         rows = state["rows"]
@@ -389,29 +406,19 @@ class SpotifyExport:
             "substituted": sum(1 for r in rows if r["tag"] == "substituted"),
             "units_by_group": units,
             "search_resolved": [
-                {
-                    k: r[k]
-                    for k in (
-                        "rank",
-                        "mbid",
-                        "spotify_id",
-                        "chosen_by",
-                        "status",
-                        "passed",
-                        "flags",
-                    )
-                }
+                {k: r[k] for k in ("rank", "mbid", "chosen_by", "status", "passed", "flags")}
                 for r in rows
                 if r["how"] == "search"
             ],  # fmt: skip
         }
 
 
-def write_result(data_dir, doc):
+def write_result(data_dir, store, doc):
+    """The per-row result (with Spotify ids) is kept ENCRYPTED: it is Spotify-derived."""
     path = Path(data_dir) / "exports"
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    out = path / f"{doc['id']}.json"
-    out.write_text(json.dumps({"generation_id": doc["id"], "export": doc["export"]}, indent=1))
+    out = path / f"{doc['id']}.enc"
+    out.write_text(store.vault.encrypt(json.dumps({"generation_id": doc["id"], "export": store.export_record(doc["id"])})))  # fmt: skip
     os.chmod(out, 0o600)
     return out
 
@@ -438,15 +445,16 @@ async def cli(args):
     from .providers import Spotify
     from .quota import Quota
     from .registry import Registry
+    from .secure import Vault
     from .store import Store
 
     settings = Settings.load()
-    store = Store(settings.data_dir)
+    store = Store(settings.data_dir, Vault(settings.key_file))
     doc = store.generation(args.generation_id)
     if doc.get("kind") != "open":
         print("Only open-data generations can be exported.")
         return 2
-    registry = Registry(store)
+    registry = Registry(store, settings.spotify_data_ttl_days)
     quota = Quota.open(settings.data_dir)
     reserves = parse_reserves(args.reserves)
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
@@ -458,9 +466,15 @@ async def cli(args):
         print(json.dumps(info, indent=1, default=str))
         if args.dry_run:
             return 0
+        results = compliance.check(settings, store, registry, quota, DOC)
+        if compliance.critical_failures(results):
+            print(compliance.report(settings, results))
+            print("Refused: compliance-check has a critical FAIL. Nothing was sent.")
+            return 2
         if not store.get("token"):
             print("Not connected: use Connect Spotify in the app first. Nothing was sent.")
             return 2
+        quota.default_source = "stage-5"
         try:
             gate_or_refuse(info, args.yes, args.force)
             os.environ["ALLOW_LIVE_SPOTIFY"] = "1"  # for this run only
@@ -473,20 +487,27 @@ async def cli(args):
             return 4
         finally:
             os.environ.pop("ALLOW_LIVE_SPOTIFY", None)
-        print_summary(state, service, args.show_labels)
-        print("Result saved to", write_result(settings.data_dir, doc))
+        print_summary(state, service)
+        labels = [f"rank {r['rank']}: MB: {service.labels.get(r['mbid'], {}).get('musicbrainz', '')} | Spotify: {service.labels.get(r['mbid'], {}).get('spotify', '')}" for r in state['summary']['search_resolved']]  # fmt: skip
+        ReviewFiles(settings.data_dir, store.vault, settings.review_file_ttl_hours).write(f"export-{doc['id'][:8]}", f"playlist: {state.get('url')}\n" + "\n".join(labels))  # fmt: skip
+        try:
+            append_entry("live Spotify export (stage 5)", "automatic entry by export --confirm", "5", stage_units(quota, "5", datetime.now(UTC).strftime("%Y-%m-%d")))  # fmt: skip
+        except Refused as exc:
+            print("log entry refused:", exc)
+        print(
+            "Encrypted result saved (view with: pixi run review show):",
+            write_result(settings.data_dir, store, doc).name,
+        )
     return 0
 
 
-def print_summary(state, service, show_labels=False):
+def print_summary(state, service):
     s = state["summary"]
-    print(f"\nPlaylist: {s['playlist_url']}")
+    print("\nPlaylist created (private). The link is in the ENCRYPTED export record: pixi run review show export-<id>")  # fmt: skip
     print(f"rows {s['rows']}; resolved by {s['resolved_by']}; searched {s['searched']}; dropped {s['dropped']}; refilled {s['refilled']}; substituted {s['substituted']}")  # fmt: skip
     print("units by group:", s["units_by_group"])
-    for r in s["search_resolved"]:
-        labels = getattr(service, "labels", {}).get(r["mbid"], {}) if show_labels else {}
-        shown = f"  MB: {labels.get('musicbrainz', '')} | Spotify: {labels.get('spotify', '')}" if labels else ""  # fmt: skip
-        print(f"  search-resolved rank {r['rank']}: {r['chosen_by']} / {r['status']} / {r['passed']} passed {r['flags']}{shown}")  # fmt: skip
+    for r in s["search_resolved"]:  # codes and MBIDs only; labels go to the encrypted review file
+        print(f"  search-resolved rank {r['rank']} ({r['mbid']}): {r['chosen_by']} / {r['status']} / {r['passed']} passed {r['flags']}")  # fmt: skip
     for d in state.get("dropped", []):
         print(f"  dropped rank {d['rank']}: {d['reason']}")
 
@@ -502,7 +523,6 @@ def main(argv=None):
     ap.add_argument("--verify", choices=VERIFY, default="all")
     ap.add_argument("--reserves", default="")
     ap.add_argument("--no-refill", action="store_true")
-    ap.add_argument("--show-labels", action="store_true", help="print Spotify titles for search-resolved rows (run this yourself: see README)")  # fmt: skip
     return asyncio.run(cli(ap.parse_args(argv)))
 
 

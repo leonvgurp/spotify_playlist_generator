@@ -27,16 +27,17 @@ class Exporter:
             doc, title, expected, description=f"Playlist Garden · generation {doc['id']}"
         )
 
-    async def write(self, doc, title, expected, description=None):
+    async def write(self, doc, title, expected, description=None, state=None, persist=None):
         """Create the private playlist if needed, then append `expected` (uris, in order).
 
         Re-reads the playlist first on every call (a timeout may mean an earlier append worked),
         refuses if it was edited elsewhere, and resumes from where it stopped. A description is
         sent only when given."""
-        state = doc["export"]
+        state = state if state is not None else doc["export"]
+        save = persist or (lambda: self.store.save(doc))  # where the export state is kept
         if not state.get("playlist_id"):
             state["status"] = "creating"
-            self.store.save(doc)
+            save()
             try:
                 created = await self.spotify.call(
                     "POST",
@@ -53,14 +54,14 @@ class Exporter:
                     if isinstance(exc, ProviderHTTPError) and exc.status < 500
                     else "uncertain"
                 )
-                self.store.save(doc)
+                save()
                 raise
             state.update(
                 playlist_id=created["id"],
                 status="writing",
                 url=f"https://open.spotify.com/playlist/{created['id']}",
             )
-            self.store.save(doc)
+            save()
         playlist_id = state["playlist_id"]
         existing = []
         offset = 0
@@ -88,7 +89,7 @@ class Exporter:
                 json={"uris": expected[start : start + 100]},
             )
         state["status"] = "complete"
-        self.store.save(doc)
+        save()
         return state
 
     async def recover(self, doc, reference):

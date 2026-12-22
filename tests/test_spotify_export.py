@@ -275,7 +275,7 @@ def test_an_uncertain_creation_is_never_silently_repeated(tmp_path):
     spotify = FakeSpotify()
     s, store, reg = service(tmp_path, spotify)
     doc = make_doc(own=range(1, 11))
-    doc["export"] = {"status": "uncertain"}
+    store.save_export_record("gen1", {"status": "uncertain"})
     with pytest.raises(ProviderError, match="may have created the playlist"):
         run(s.run(doc, verify="off"))
     assert spotify.created == 0
@@ -331,6 +331,9 @@ def test_every_request_lands_in_the_ledger_and_nothing_secret_is_stored(tmp_path
         if path.endswith("/items"):
             playlist.extend(json.loads(request.content)["uris"])
             return httpx.Response(200, json={})
+        if path == "/v1/search":
+            rank = int(request.url.params["q"].split("Song ")[1].split('"')[0])
+            return httpx.Response(200, json={"tracks": {"items": [catalogue(rank)]}})
         if path == "/v1/tracks":
             ids = request.url.params["ids"].split(",")
             return httpx.Response(
@@ -340,7 +343,7 @@ def test_every_request_lands_in_the_ledger_and_nothing_secret_is_stored(tmp_path
 
     store = Store(tmp_path)
     store.put("token", {"access_token": FAKE_TOKEN, "expires_at": 9e12, "refresh_token": "r"})
-    doc = make_doc(own=range(1, 11))
+    doc = make_doc()  # no ids anywhere: every row is resolved by a canonical-form search
 
     async def go():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -354,12 +357,17 @@ def test_every_request_lands_in_the_ledger_and_nothing_secret_is_stored(tmp_path
     state, quota = run(go())
     rows = quota.rows()
     assert len(rows) == len(sent) and {r["status"] for r in rows} == {200}
-    assert sum(r["units"] for r in rows if r["grp"] == "tracks") == 10  # one unit per id
-    out = write_result(tmp_path, doc)
-    blob = out.read_text() + json.dumps(doc) + Path_read(quota.path)
-    for needle in (FAKE_TOKEN, "USERID", "DISPLAYNAME", "Authorization"):
-        assert needle not in blob
-    assert "Song 1" not in out.read_text()  # no Spotify (or any) titles in the export file
+    assert sum(r["units"] for r in rows if r["grp"] == "search") == N and len(rows) == N + 3
+    out = write_result(tmp_path, store, doc)
+    blob = out.read_text() + json.dumps(doc) + Path_read(quota.path) + Path_read(store.path)
+    for needle in (FAKE_TOKEN, "USERID", "DISPLAYNAME", "Authorization", PLAYLIST, sid(3)):
+        assert (
+            needle not in blob
+        )  # not in the document, the encrypted result, the ledger or the store
+    assert store.export_record("gen1")["rows"][2]["spotify_id"] == sid(3)  # but the record has them
+    assert (
+        doc["export"]["status"] == "complete" and "rows" in doc["export"]
+    )  # public part: codes only
 
 
 def Path_read(path):

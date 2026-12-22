@@ -9,7 +9,7 @@ description = "A reproducible personal playlist generator"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "fastapi>=0.115,<1", "uvicorn>=0.32,<1", "jinja2>=3.1,<4",
-  "httpx>=0.28,<1", "pydantic>=2.10,<3", "python-dotenv>=1,<2",
+  "httpx>=0.28,<1", "pydantic>=2.10,<3", "python-dotenv>=1,<2", "cryptography>=43",
 ]
 
 [tool.pixi.workspace]
@@ -23,6 +23,7 @@ playlist-garden = { path = ".", editable = true }
 python = "3.12.*"
 pytest = ">=8,<10"
 ruff = ">=0.11,<1"
+cryptography = ">=43"
 
 [tool.pixi.tasks]
 dev = "uvicorn playlist_garden.app:app --host 127.0.0.1 --port 8000 --reload"
@@ -34,6 +35,10 @@ replay = "python -m playlist_garden.replay"
 registry = "python -m playlist_garden.registry"
 export = "python -m playlist_garden.spotify_export"
 spotify-stage = "python -m playlist_garden.spotify_stage"
+review = "python -m playlist_garden.review"
+ai-log = "python -m playlist_garden.ailog"
+compliance-check = "python -m playlist_garden.compliance"
+purge-spotify-data = "python -m playlist_garden.purge"
 quota-demo = "python scripts/quota_demo.py"
 
 [tool.ruff]

@@ -60,3 +60,53 @@ def classify(cand: Candidate | None, rec: Recording, linked=False):
     if title_key(cand.name) == title_key(rec.title):
         return "different-version"  # the right song under another length, ISRC or version
     return "same-artist-different-song"
+
+
+HARD = ("different-artist", "same-artist-different-song", "not-found")
+SOFT = ("different-version", "unplayable", "relinked")
+
+
+def wilson(k, n, z=1.96):
+    """95% Wilson score interval for k of n (as fractions)."""
+    if n == 0:
+        return (0.0, 0.0)
+    p = k / n
+    d = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / d
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
+    return (max(0.0, centre - half), min(1.0, centre + half))
+
+
+def rates(categories):
+    """categories: list of category names -> counts, hard and soft error rates with intervals."""
+    n = len(categories)
+    hard = sum(1 for c in categories if c in HARD)
+    soft = sum(1 for c in categories if c in SOFT)
+    return {
+        "n": n,
+        "hard": hard,
+        "soft": soft,
+        "hard_rate": hard / n if n else 0.0,
+        "hard_ci": wilson(hard, n),
+        "soft_rate": soft / n if n else 0.0,
+        "soft_ci": wilson(soft, n),
+    }
+
+
+def deltas(cand, rec):
+    """Numbers only (no titles) for a non-confirmed case."""
+    if cand is None:
+        return {"duration_delta_ms": None, "isrc_match": None, "title_key_equal": None}
+    return {
+        "duration_delta_ms": (cand.duration_ms - rec.length_ms)
+        if rec.length_ms and cand.duration_ms
+        else None,  # fmt: skip
+        "isrc_match": bool(cand.isrc and cand.isrc.upper() in {i.upper() for i in rec.isrcs}),
+        "title_key_equal": title_key(cand.name) == title_key(rec.title),
+    }
+
+
+def frame_split(round_size=100, playlist_share=0.6):
+    """How many of a round's ids come from each frame."""
+    playlist = round(round_size * playlist_share)
+    return playlist, round_size - playlist

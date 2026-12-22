@@ -32,14 +32,15 @@ def test_registry_reads_and_writes_without_any_network(tmp_path):
         r.set_map("m1", "x", "guess", "unverified")
 
 
-def test_missing_markers_expire_after_about_two_weeks(tmp_path):
+def test_missing_markers_expire_with_the_spotify_data_ttl(tmp_path):
     r = reg(tmp_path)
     r.mark_missing("m1")
     assert r.is_missing("m1") and r.best_id("m1") is None
-    old = (datetime.now(UTC) - timedelta(days=15)).isoformat()
+    past = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
     with r.store.connect() as db:
-        db.execute("UPDATE spotify_map SET checked_at=? WHERE recording_mbid='m1'", (old,))
-    assert not r.is_missing("m1")
+        db.execute("UPDATE spotify_map SET expires_at=? WHERE recording_mbid='m1'", (past,))
+    assert not r.is_missing("m1")  # an expired row is treated as absent...
+    assert r.purge_expired() == 1 and not r.maps("m1")  # ...and the purge deletes it
 
 
 def test_populate_from_generations_needs_no_spotify_and_fills_later_rows(tmp_path):
@@ -75,3 +76,41 @@ def test_version_classes():
         and version_class("Song - Radio Edit") == "other"
     )
     assert version_class("Song (Remastered 2009) - Live") == "live"
+
+
+def test_third_party_ids_persist_and_spotify_derived_rows_expire_and_are_encrypted(tmp_path):
+    store = Store(tmp_path)
+    r = Registry(store, ttl_days=7)
+    r.set_map("m1", "LABSID" + "a" * 16, "labs", "unverified")  # third-party: plain, no expiry
+    r.set_map(
+        "m1", "SEARCHID" + "b" * 14, "search", "confirmed-isrc", "version-class", 3
+    )  # Spotify
+    kinds = {m["source_kind"]: m for m in r.maps("m1")}
+    assert kinds["third-party"]["expires_at"] is None and kinds["spotify"]["expires_at"]
+    raw = store.path.read_bytes()
+    assert (
+        b"LABSID" in raw and b"SEARCHID" not in raw
+    )  # the Spotify-derived id is encrypted at rest
+    assert r.best_id("m1")["spotify_id"].startswith("SEARCHID")  # confirmed beats unverified
+    assert r.best_id("m1", kinds=("third-party",))["spotify_id"].startswith("LABSID")
+    assert r.fill_rows([{"recording_mbid": "m1", "spotify_id": None}]) == 1
+    row = {"recording_mbid": "m1", "spotify_id": None}
+    r.fill_rows([row])
+    assert row["spotify_id"].startswith("LABSID")  # never the Spotify-derived one
+    past = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    with store.connect() as db:
+        db.execute("UPDATE spotify_map SET expires_at=? WHERE source_kind='spotify'", (past,))
+    assert r.best_id("m1")["spotify_id"].startswith("LABSID")  # expired rows count as absent
+    assert r.purge_expired() == 1
+    assert [m["source_kind"] for m in r.maps("m1")] == ["third-party"]
+    assert r.purge_spotify_derived() == 0 and r.counts() == [("third-party", "unverified", 1)]
+
+
+def test_a_verification_outcome_lives_only_as_long_as_its_ttl(tmp_path):
+    r = reg(tmp_path)
+    r.set_map("m1", "LABSID" + "a" * 16, "labs", "unverified")
+    r.set_map("m1", "LABSID" + "a" * 16, "labs", "mismatch")  # Spotify said no
+    assert r.best_id("m1") is None  # not usable while the outcome stands
+    assert r.best_id("m1", kinds=("third-party",)) is not None  # the supplied id itself remains
+    r.purge_spotify_derived()
+    assert r.best_id("m1")["status"] == "unverified"  # forgotten: back to an unverified id

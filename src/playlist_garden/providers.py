@@ -17,6 +17,9 @@ from .quota import Blocked, Quota
 from .quota.units import is_auth
 
 logger = logging.getLogger(__name__)
+# httpx logs every request URL at INFO (Spotify URLs carry ids and queries): keep that out of logs.
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 MAX_429_RETRIES = 4
 
 
@@ -116,14 +119,8 @@ async def request_json(client, method, url, *, provider, quota=None, **kwargs):
                 reason = ""
             if quota is not None:
                 quota.record(method, url, status=429, reason=reason, retry_after=delay, params=kwargs.get("params"), json_body=kwargs.get("json"))  # fmt: skip
-            # Logged so the next 429 is diagnosable; error bodies carry no credentials.
-            logger.warning(
-                "%s 429 reason=%r retry_after=%s body=%.500s",
-                provider,
-                reason,
-                response.headers.get("Retry-After"),
-                response.text,
-            )
+            # Logged so the next 429 is diagnosable: reason and Retry-After only, never the body.
+            logger.warning("%s 429 reason=%r retry_after=%s", provider, reason, response.headers.get("Retry-After"))  # fmt: skip
             if reason == "QUOTA_EXCEEDED":
                 raise ProviderQuotaExceeded(provider, delay, reason)
             if attempt < MAX_429_RETRIES and 0 <= delay <= 60:

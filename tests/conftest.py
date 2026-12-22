@@ -3,6 +3,13 @@ import pytest
 from playlist_garden.models import Artist, BandInput, Candidate, GenerationRequest, Snapshot, Track
 
 
+@pytest.fixture(autouse=True)
+def _private_key_file(tmp_path_factory, monkeypatch):
+    """Every test gets its own key file, so no test ever touches a real one."""
+    key = tmp_path_factory.mktemp("keys") / "secret.key"
+    monkeypatch.setenv("PLAYLIST_KEY_FILE", str(key))
+
+
 def track(i, artist=None, **kwargs):
     artist = artist or Artist(id="other", name="Other Band")
     return Track(id=f"{i:022d}", name=f"Song {i:03d}", artists=[artist], isrc=f"ISRC{i}", **kwargs)
@@ -33,3 +40,41 @@ def fixture_profile():
     return GenerationRequest(bands=inputs), Snapshot(
         candidates=candidates, captured_at="2026-10-24T12:00:00Z"
     )
+
+
+class _NoNetworkLB:
+    """The app builds an LBApi per job; tests must never reach ListenBrainz."""
+
+    def __init__(self, *a, **k):
+        self.notes, self.events, self.calls, self.wait_s = [], {}, {}, 0.0
+
+    def available(self, source):
+        return False
+
+    def pause(self, seconds):
+        return None
+
+    def _pace(self):
+        async def nothing():
+            return None
+
+        return nothing()
+
+    def _read_limits(self, response):
+        return None
+
+    async def radio_artists(self, *a, **k):
+        return None
+
+    async def tag_radio(self, *a, **k):
+        return None
+
+    async def recording_counts(self, *a, **k):
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _no_listenbrainz_from_the_app(monkeypatch):
+    import playlist_garden.app as app_module
+
+    monkeypatch.setattr(app_module, "LBApi", _NoNetworkLB)
