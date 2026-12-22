@@ -75,3 +75,15 @@ Date I checked the retention and training settings of each tool listed above:
 - Tool: Claude Code (model named in the commit trailers)
 - Notes: deleted the Spotify-derived inventory items the owner selected, added eight genre generations from open data, rebuilt the audit sample (MBIDs and strata only), made uncertain stages require --yes; no live Spotify call was made
 - Spotify Content seen in tool output: none
+
+### 2026-12-22 12:37 UTC · 46e1286 · live Spotify stage 1
+- Tool: Claude Code (model named in the commit trailers)
+- Live Spotify stage run: 1; units from the quota ledger: {'me': 1.0}
+- Notes: automatic entry by spotify-stage
+- Spotify Content seen in tool output: none
+
+### 2026-12-22 12:37 UTC · 46e1286 · stage 1 report
+- Tool: Claude Code (model named in the commit trailers)
+- Live Spotify stage run: 1; units from the quota ledger: {'me': 1.0}
+- Notes: ran GET /me once; ok; ledger matched the plan; compliance-check passed before and after
+- Spotify Content seen in tool output: none
