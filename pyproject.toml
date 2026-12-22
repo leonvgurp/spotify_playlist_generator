@@ -30,6 +30,7 @@ test = "pytest -q"
 lint = "ruff check src tests"
 smoke = "python -m playlist_garden.smoke"
 quota = "python -m playlist_garden.quota"
+replay = "python -m playlist_garden.replay"
 quota-demo = "python scripts/quota_demo.py"
 
 [tool.ruff]

@@ -75,7 +75,8 @@ def test_generate_rescore_edit_download_and_convert(client, monkeypatch):
     csv = client.get(path + "/download/csv").text.splitlines()
     assert csv[0].startswith("rank,reserve,locked,artist,title,recording_mbid")
     assert len(csv) == len(doc["tracks"]) + 1
-    assert client.get(path + "/download/json").json()["id"] == doc["id"]
+    recipe = client.get(path + "/download/json").json()  # the recipe, not the raw document
+    assert recipe["schema"] == "playlist-garden/generation" and recipe["generation_id"] == doc["id"]
 
     # re-score from the snapshot: the data object is replaced with one that fails on any use
     def forbidden(*a, **k):

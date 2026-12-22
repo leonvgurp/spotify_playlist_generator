@@ -18,6 +18,8 @@ class Settings:
     # Optional ListenBrainz user token (a full account credential). Read from .env only; never
     # logged, stored, cached or shown. repr=False keeps it out of tracebacks and test output.
     listenbrainz_token: str = field(default="", repr=False)
+    # Developer pages (e.g. /dev/replay) exist only when PLAYLIST_DEV=1 in .env.
+    dev: bool = False
 
     @classmethod
     def load(cls):
@@ -30,4 +32,5 @@ class Settings:
             open_data_contact=os.getenv("OPEN_DATA_CONTACT", ""),
             spotify_search_cap=int(os.getenv("SPOTIFY_SEARCH_CAP", "20")),
             listenbrainz_token=os.getenv("LISTENBRAINZ_TOKEN", "").strip(),
+            dev=os.getenv("PLAYLIST_DEV", "") == "1",
         )

@@ -38,7 +38,11 @@ from .open_data import DiskCache, OpenData, RateLimiter
 from .popularity import ListenBrainzPopularity
 from .providers import LastFM, ProviderError, Spotify, artist_from, track_from
 from .quota import GROUPS
+from .recipe import MAX_BYTES, RecipeError, build_recipe, load_recipe
 from .recommendations import ShortageError, document, select
+from .replay import compare as replay_compare
+from .replay import offline as replay_offline
+from .replay import rows_of as replay_rows
 from .resolve_inputs import resolve_artist, resolve_song
 from .store import Store
 from .walk import WalkData
@@ -306,6 +310,88 @@ def create_app(settings=None):
             )
         return app.state.jobs[job_id]
 
+    # ---- developer page: replay a recipe (exists only with PLAYLIST_DEV=1) -------------------
+    def dev_only():
+        if not settings.dev:
+            raise HTTPException(404, "Not found.")
+
+    @app.get("/dev/replay", response_class=HTMLResponse)
+    async def dev_replay_page(request: Request):
+        dev_only()
+        return templates.TemplateResponse(
+            request=request, name="dev_replay.html", context={"csrf": app.state.csrf}
+        )
+
+    @app.get("/api/dev/generations")
+    async def dev_generations():
+        dev_only()
+        return [g for g in app.state.store.recent() if g.get("kind") == "open"]
+
+    @app.post("/api/dev/replay/upload")
+    async def dev_upload(request: Request, allow_checksum_mismatch: int = 0):
+        dev_only()
+        if int(request.headers.get("content-length", "0") or 0) > MAX_BYTES:
+            raise HTTPException(413, "The file is larger than 20 MB.")
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_BYTES:
+                raise HTTPException(413, "The file is larger than 20 MB.")
+        try:
+            recipe, warnings = load_recipe(raw, bool(allow_checksum_mismatch))
+        except RecipeError as exc:
+            raise HTTPException(422, str(exc)) from None
+        replays = app.state.__dict__.setdefault("replays", {})
+        if len(replays) >= 5:
+            replays.pop(next(iter(replays)))
+        token = secrets.token_urlsafe(12)
+        replays[token] = recipe
+        return {
+            "token": token,
+            "warnings": warnings,
+            "schema_ok": True,
+            "checksums_ok": not warnings,
+            "summary": {
+                "title": recipe.request.title,
+                "mode": recipe.request.mode,
+                "seeds": [s.name for s in recipe.request.seeds],
+                "rows": len(recipe.result.rows),
+                "created_at": recipe.created_at,
+                "app_version": recipe.app.version,
+                "git_commit": recipe.app.git_commit[:10],
+            },
+        }
+
+    def stored_recipe(token):
+        recipe = app.state.__dict__.get("replays", {}).get(token)
+        if recipe is None:
+            raise HTTPException(404, "Upload the recipe again.")
+        return recipe
+
+    @app.post("/api/dev/replay/{token}/offline")
+    async def dev_offline(token: str):
+        dev_only()
+        recipe = stored_recipe(token)
+        report = await replay_offline(recipe)
+        doc = report.pop("document")
+        doc["replay_of"] = recipe.generation_id
+        app.state.store.save(doc)
+        return {**report, "generation_id": doc["id"]}
+
+    @app.post("/api/dev/replay/{token}/fresh", status_code=202)
+    async def dev_fresh(token: str):
+        dev_only()
+        recipe = stored_recipe(token)
+        return start_job(recipe.request, replay_of=recipe.generation_id)
+
+    @app.get("/api/dev/replay/{token}/compare/{generation_id}")
+    async def dev_compare(token: str, generation_id: str):
+        dev_only()
+        recipe = stored_recipe(token)
+        doc = get_doc(generation_id)
+        saved = [r.model_dump() for r in recipe.result.rows]
+        return replay_compare(saved, replay_rows(doc))
+
     # ---- Spotify quota meter (reads our own ledger; never calls Spotify) ------------------------
     @app.get("/quota", response_class=HTMLResponse)
     async def quota_page(request: Request):
@@ -383,7 +469,7 @@ def create_app(settings=None):
             pacer=pacer,
         )
 
-    async def build_open(job_id, spec, have=None, picks=None):
+    async def build_open(job_id, spec, have=None, picks=None, replay_of=None):
         job = app.state.jobs[job_id]
         lb = LBApi(app.state.open_client, contact=settings.open_data_contact)
         pop = popularity(lb)
@@ -400,6 +486,8 @@ def create_app(settings=None):
                 )
             if pop is not None and pop.blocked_until > time.time():
                 app.state.store.put("listenbrainz_block", pop.blocked_until)  # honour Retry-After
+            if replay_of:
+                doc["replay_of"] = replay_of
             app.state.store.save(doc)
             job.update(status="complete", generation_id=doc["id"], message="Preview ready")
         except TimeoutError:
@@ -410,12 +498,12 @@ def create_app(settings=None):
             logger.exception("Generation failed")
             job.update(status="failed", message="Generation failed unexpectedly. Check the log.")
 
-    def start_job(spec, have=None, picks=None):
+    def start_job(spec, have=None, picks=None, replay_of=None):
         if any(j["status"] == "running" for j in app.state.jobs.values()):
             raise HTTPException(409, "A generation is already running. Wait for it to finish.")
         job_id = uuid4().hex
         app.state.jobs[job_id] = {"status": "running", "message": "Starting…"}
-        task = asyncio.create_task(build_open(job_id, spec, have, picks))
+        task = asyncio.create_task(build_open(job_id, spec, have, picks, replay_of))
         app.state.tasks.add(task)
         task.add_done_callback(app.state.tasks.discard)
         return {"job_id": job_id}
@@ -631,9 +719,23 @@ def create_app(settings=None):
         return {"status": "reset"}
 
     @app.get("/api/generations/{generation_id}/download/{format}")
-    async def download(generation_id: str, format: str):
+    async def download(generation_id: str, format: str, include_export: int = 0):
         doc = get_doc(generation_id)
-        if format == "json":
+        if format == "json" and doc.get("kind") == "open":
+            # The recipe: request, snapshot and result in one versioned file. Account and
+            # playlist identifiers are left out unless include_export=1, and even then no
+            # account fields are kept.
+            recipe = build_recipe(
+                doc,
+                include_export=bool(include_export),
+                token_present=bool(settings.listenbrainz_token),
+            )
+            content, media_type = (
+                json.dumps(recipe, indent=2, ensure_ascii=False),
+                "application/json",
+            )
+            format = "recipe.json"
+        elif format == "json":
             content, media_type = json.dumps(doc, indent=2), "application/json"
         elif format == "csv" and doc.get("kind") == "open":
             stream = io.StringIO()

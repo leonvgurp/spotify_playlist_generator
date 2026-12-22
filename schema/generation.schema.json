@@ -1,0 +1,1016 @@
+{
+  "$defs": {
+    "AppInfo": {
+      "properties": {
+        "git_commit": {
+          "default": "",
+          "title": "Git Commit",
+          "type": "string"
+        },
+        "git_dirty": {
+          "default": false,
+          "title": "Git Dirty",
+          "type": "boolean"
+        },
+        "packages": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Packages",
+          "type": "object"
+        },
+        "python": {
+          "default": "",
+          "title": "Python",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "title": "AppInfo",
+      "type": "object"
+    },
+    "Checksums": {
+      "properties": {
+        "request": {
+          "title": "Request",
+          "type": "string"
+        },
+        "result": {
+          "title": "Result",
+          "type": "string"
+        },
+        "snapshot": {
+          "title": "Snapshot",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "snapshot",
+        "result"
+      ],
+      "title": "Checksums",
+      "type": "object"
+    },
+    "DataInfo": {
+      "properties": {
+        "algorithm_similar_artists": {
+          "title": "Algorithm Similar Artists",
+          "type": "string"
+        },
+        "algorithm_similar_recordings": {
+          "title": "Algorithm Similar Recordings",
+          "type": "string"
+        },
+        "algorithm_strings_seen": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Algorithm Strings Seen",
+          "type": "array"
+        },
+        "candidate_source": {
+          "default": "",
+          "title": "Candidate Source",
+          "type": "string"
+        },
+        "fetched_at": {
+          "default": "",
+          "title": "Fetched At",
+          "type": "string"
+        },
+        "listenbrainz_token_present": {
+          "default": false,
+          "title": "Listenbrainz Token Present",
+          "type": "boolean"
+        },
+        "sources": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Sources",
+          "type": "object"
+        }
+      },
+      "required": [
+        "algorithm_similar_artists",
+        "algorithm_similar_recordings"
+      ],
+      "title": "DataInfo",
+      "type": "object"
+    },
+    "OpenRequest": {
+      "properties": {
+        "beam": {
+          "default": 25,
+          "maximum": 50,
+          "minimum": 5,
+          "title": "Beam",
+          "type": "integer"
+        },
+        "candidate_source": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "musicbrainz",
+            "listenbrainz"
+          ],
+          "title": "Candidate Source",
+          "type": "string"
+        },
+        "count": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "discount": {
+          "default": "sqrt",
+          "enum": [
+            "sqrt",
+            "inverse"
+          ],
+          "title": "Discount",
+          "type": "string"
+        },
+        "gamma": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gamma"
+        },
+        "include_inputs": {
+          "default": true,
+          "title": "Include Inputs",
+          "type": "boolean"
+        },
+        "lam": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lam"
+        },
+        "length_mode": {
+          "default": "total",
+          "enum": [
+            "total",
+            "add"
+          ],
+          "title": "Length Mode",
+          "type": "string"
+        },
+        "mode": {
+          "default": "combined",
+          "enum": [
+            "within",
+            "combined",
+            "outside"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "ordering": {
+          "default": "score",
+          "enum": [
+            "score",
+            "artist",
+            "random"
+          ],
+          "title": "Ordering",
+          "type": "string"
+        },
+        "own_songs": {
+          "default": "limited",
+          "enum": [
+            "off",
+            "limited",
+            "all"
+          ],
+          "title": "Own Songs",
+          "type": "string"
+        },
+        "reserve_percent": {
+          "default": 30,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Reserve Percent",
+          "type": "integer"
+        },
+        "seed": {
+          "default": 42,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "seeds": {
+          "items": {
+            "$ref": "#/$defs/SeedInput"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "title": "Seeds",
+          "type": "array"
+        },
+        "song_weight": {
+          "default": 0.5,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Song Weight",
+          "type": "number"
+        },
+        "source_weights": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Source Weights",
+          "type": "object"
+        },
+        "sources": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "similarity",
+                  "lb-radio",
+                  "tag-radio",
+                  "mb-tags"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sources"
+        },
+        "support_bonus": {
+          "default": 0.1,
+          "maximum": 0.5,
+          "minimum": 0,
+          "title": "Support Bonus",
+          "type": "number"
+        },
+        "title": {
+          "default": "Discovery playlist",
+          "maxLength": 100,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seeds"
+      ],
+      "title": "OpenRequest",
+      "type": "object"
+    },
+    "RecipeSnapshot": {
+      "properties": {
+        "candidate_source": {
+          "default": "",
+          "title": "Candidate Source",
+          "type": "string"
+        },
+        "contributions": {
+          "items": {},
+          "title": "Contributions",
+          "type": "array"
+        },
+        "data_version": {
+          "additionalProperties": true,
+          "title": "Data Version",
+          "type": "object"
+        },
+        "funnel": {
+          "additionalProperties": true,
+          "title": "Funnel",
+          "type": "object"
+        },
+        "listenbrainz_events": {
+          "items": {},
+          "title": "Listenbrainz Events",
+          "type": "array"
+        },
+        "picks": {
+          "additionalProperties": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "title": "Picks",
+          "type": "object"
+        },
+        "proxy": {
+          "default": "",
+          "title": "Proxy",
+          "type": "string"
+        },
+        "walk": {
+          "$ref": "#/$defs/WalkData"
+        }
+      },
+      "required": [
+        "walk"
+      ],
+      "title": "RecipeSnapshot",
+      "type": "object"
+    },
+    "Result": {
+      "properties": {
+        "funnel": {
+          "additionalProperties": true,
+          "title": "Funnel",
+          "type": "object"
+        },
+        "notices": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notices",
+          "type": "array"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/Row"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "shortage": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shortage"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "rows"
+      ],
+      "title": "Result",
+      "type": "object"
+    },
+    "Row": {
+      "properties": {
+        "artist": {
+          "title": "Artist",
+          "type": "string"
+        },
+        "artist_mbid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artist Mbid"
+        },
+        "flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "listens": {
+          "default": 0,
+          "title": "Listens",
+          "type": "integer"
+        },
+        "locked": {
+          "default": false,
+          "title": "Locked",
+          "type": "boolean"
+        },
+        "proxy": {
+          "default": "",
+          "title": "Proxy",
+          "type": "string"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "recording_mbid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recording Mbid"
+        },
+        "reserve": {
+          "default": false,
+          "title": "Reserve",
+          "type": "boolean"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "source": {
+          "default": "",
+          "title": "Source",
+          "type": "string"
+        },
+        "spotify_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spotify Id"
+        },
+        "supported_by_seeds": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Supported By Seeds",
+          "type": "array"
+        },
+        "supported_by_sources": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Supported By Sources",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rank",
+        "artist",
+        "title"
+      ],
+      "title": "Row",
+      "type": "object"
+    },
+    "SeedInfo": {
+      "properties": {
+        "fallback": {
+          "default": "",
+          "title": "Fallback",
+          "type": "string"
+        },
+        "has_similarity": {
+          "default": true,
+          "title": "Has Similarity",
+          "type": "boolean"
+        },
+        "how": {
+          "default": "",
+          "title": "How",
+          "type": "string"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "mbid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mbid"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "spotify_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spotify Id"
+        },
+        "verified": {
+          "default": false,
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "name"
+      ],
+      "title": "SeedInfo",
+      "type": "object"
+    },
+    "SeedInput": {
+      "properties": {
+        "mbid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mbid"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "songs": {
+          "items": {
+            "$ref": "#/$defs/SongInput"
+          },
+          "maxItems": 10,
+          "title": "Songs",
+          "type": "array"
+        },
+        "spotify_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spotify Id"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SeedInput",
+      "type": "object"
+    },
+    "SongInput": {
+      "properties": {
+        "mbid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mbid"
+        },
+        "spotify_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spotify Id"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "title": "SongInput",
+      "type": "object"
+    },
+    "SongNeighbour": {
+      "properties": {
+        "artist": {
+          "title": "Artist",
+          "type": "string"
+        },
+        "artist_mbids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Artist Mbids",
+          "type": "array"
+        },
+        "mbid": {
+          "title": "Mbid",
+          "type": "string"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "via": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Via",
+          "type": "array"
+        }
+      },
+      "required": [
+        "mbid",
+        "title",
+        "artist",
+        "score"
+      ],
+      "title": "SongNeighbour",
+      "type": "object"
+    },
+    "SongSeed": {
+      "properties": {
+        "choice": {
+          "additionalProperties": true,
+          "title": "Choice",
+          "type": "object"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "listeners": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listeners"
+        },
+        "listens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listens"
+        },
+        "mbid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mbid"
+        },
+        "neighbours": {
+          "items": {
+            "$ref": "#/$defs/SongNeighbour"
+          },
+          "title": "Neighbours",
+          "type": "array"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "seed_key": {
+          "title": "Seed Key",
+          "type": "string"
+        },
+        "spotify_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spotify Id"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "seed_key",
+        "title"
+      ],
+      "title": "SongSeed",
+      "type": "object"
+    },
+    "SourceItem": {
+      "description": "One artist in one source's list for a seed. `via` says which strings produced it.",
+      "properties": {
+        "mbid": {
+          "title": "Mbid",
+          "type": "string"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        },
+        "via": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Via",
+          "type": "array"
+        }
+      },
+      "required": [
+        "mbid",
+        "score"
+      ],
+      "title": "SourceItem",
+      "type": "object"
+    },
+    "WalkData": {
+      "properties": {
+        "algorithm": {
+          "default": "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30",
+          "title": "Algorithm",
+          "type": "string"
+        },
+        "captured_at": {
+          "default": "",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "fetched": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Fetched",
+          "type": "object"
+        },
+        "hops": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Hops",
+          "type": "object"
+        },
+        "names": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Names",
+          "type": "object"
+        },
+        "neighbour_total": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Neighbour Total",
+          "type": "object"
+        },
+        "neighbours": {
+          "additionalProperties": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "title": "Neighbours",
+          "type": "object"
+        },
+        "radio_recordings": {
+          "additionalProperties": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "title": "Radio Recordings",
+          "type": "object"
+        },
+        "scores": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Scores",
+          "type": "object"
+        },
+        "seeds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SeedInfo"
+          },
+          "title": "Seeds",
+          "type": "object"
+        },
+        "songs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SongSeed"
+          },
+          "title": "Songs",
+          "type": "object"
+        },
+        "sources": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/$defs/SourceItem"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "title": "Sources",
+          "type": "object"
+        },
+        "tags": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Tags",
+          "type": "object"
+        }
+      },
+      "title": "WalkData",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "algorithm_version": {
+      "default": "open-data-v1",
+      "title": "Algorithm Version",
+      "type": "string"
+    },
+    "app": {
+      "$ref": "#/$defs/AppInfo"
+    },
+    "checksums": {
+      "$ref": "#/$defs/Checksums"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "data": {
+      "$ref": "#/$defs/DataInfo"
+    },
+    "export": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Export"
+    },
+    "generation_id": {
+      "title": "Generation Id",
+      "type": "string"
+    },
+    "parent_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Id"
+    },
+    "request": {
+      "$ref": "#/$defs/OpenRequest"
+    },
+    "result": {
+      "$ref": "#/$defs/Result"
+    },
+    "schema": {
+      "title": "Schema",
+      "type": "string"
+    },
+    "schema_version": {
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/RecipeSnapshot"
+    }
+  },
+  "required": [
+    "schema",
+    "schema_version",
+    "created_at",
+    "generation_id",
+    "app",
+    "request",
+    "data",
+    "snapshot",
+    "result",
+    "checksums"
+  ],
+  "title": "Recipe",
+  "type": "object"
+}

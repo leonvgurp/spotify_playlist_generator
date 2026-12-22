@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="csrf" content="{{ csrf }}" />
+    <title>Replay a recipe · developer page</title>
+    <link rel="stylesheet" href="/static/quota.css" />
+    <script src="/static/dev_replay.js" defer></script>
+  </head>
+  <body>
+    <header class="bar"><a href="/" class="brand">♫ Playlist Garden</a><h1>Replay a recipe</h1><span class="note">Developer page (PLAYLIST_DEV=1). Nothing here calls Spotify.</span></header>
+    <main>
+      <section class="box">
+        <h2>1. Load a recipe</h2>
+        <input id="file" type="file" accept=".json,application/json" />
+        <label class="note"><input id="mismatch" type="checkbox" /> go on even if a checksum does not match</label>
+        <p id="status" role="status"></p>
+        <table id="summary" hidden><tbody></tbody></table>
+      </section>
+      <section class="box">
+        <h2>2. Replay</h2>
+        <button id="offline" disabled>Re-score offline</button>
+        <button id="fresh" disabled>Re-run fresh (live MusicBrainz and ListenBrainz)</button>
+        <p id="result" role="status"></p>
+        <p><a id="link" href="#" hidden>Open the resulting generation</a></p>
+        <table id="diff" hidden><thead><tr><th>Item</th><th>Value</th></tr></thead><tbody></tbody></table>
+      </section>
+      <section class="box">
+        <h2>Saved generations</h2>
+        <table id="saved"><thead><tr><th>Created</th><th>Title</th><th>Mode</th><th>Recipe</th></tr></thead><tbody></tbody></table>
+      </section>
+    </main>
+  </body>
+</html>

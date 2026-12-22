@@ -91,8 +91,6 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
     add, reserves = target_counts(request, len(locked))
     total = add + reserves
     res = relevance_ex(walk, params, add)
-    if allowed is not None:
-        res.rel = {a: v for a, v in res.rel.items() if a in allowed}
     if not offline:
         # Tags (and names) only for the shortlist that needs a tag distance, one MB call per 25.
         wanted = res.shortlist + shortlist(res.rel, max(60, total * 2))
@@ -133,6 +131,10 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
         group_cap=group_cap,
         window=window_for(request.mode, add),
     )
+    if allowed is not None:
+        # Offline: rank the WHOLE pool exactly as the live run did (so the same request gives
+        # the same artists), then use only artists whose recordings were saved.
+        slots = [s for s in slots if s[0] in allowed]
     chosen = await picker.collect(slots, names, walk, total, exclude)
     if len(chosen) < total and params.per_artist == 1 and rel:
         # Pool ran short: allow a second track from the top artists before widening the beam.
@@ -148,6 +150,8 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
             already=already,
             skip={(a, 0) for a in rel},
         )
+        if allowed is not None:
+            more = [s for s in more if s[0] in allowed]
         extra = await picker.collect(
             more, names, walk, total - len(chosen), exclude | {c.recording_mbid for c, _ in chosen}
         )
