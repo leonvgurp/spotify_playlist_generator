@@ -11,7 +11,7 @@ import glob
 import json
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 LABEL = "incident-2026-12-17"
 RETRY_AFTER = 83406.0
@@ -32,23 +32,41 @@ def stored_block_until(store_path):
     return json.loads(row[0]).get("until") if row else None
 
 
+def dated_lines(path):
+    """(timestamp, record) for every logged run in a file, dated from its time-of-day sequence.
+
+    Each record carries only `at` (HH:MM:SS). A time earlier than the one before it means a new
+    day. The file's modification date is the LAST day, and earlier days count back from it."""
+    records = []
+    for line in open(path):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("at"):
+            records.append(d)
+    index, previous, days = 0, None, []
+    for d in records:
+        clock = datetime.strptime(d["at"], "%H:%M:%S").time()
+        if previous is not None and clock < previous:
+            index += 1
+        previous = clock
+        days.append(index)
+    last = datetime.fromtimestamp(os.path.getmtime(path)).date()
+    out = []
+    for d, n in zip(records, days):
+        day = last - timedelta(days=index - n)
+        out.append((datetime.combine(day, datetime.strptime(d["at"], "%H:%M:%S").time()).timestamp(), d))  # fmt: skip
+    return out
+
+
 def log_rows(bench_dir):
-    """Yield dicts: file, ts, group, path, calls, units_min, units_max, note."""
+    """Yield dicts: file, ts, group, path, calls, min, max, note."""
     for path in sorted(glob.glob(os.path.join(bench_dir, "*.jsonl"))):
-        day = datetime.fromtimestamp(os.path.getmtime(path)).date()
-        for line in open(path):
-            try:
-                d = json.loads(line)
-            except ValueError:
+        for ts, d in dated_lines(path):
+            spot = {k: v.get("calls", 0) for k, v in d.get("sources", {}).items() if k.startswith("spotify")}  # fmt: skip
+            if not spot:
                 continue
-            spot = {
-                k: v.get("calls", 0)
-                for k, v in d.get("sources", {}).items()
-                if k.startswith("spotify")
-            }
-            if not spot or not d.get("at"):
-                continue
-            ts = datetime.combine(day, datetime.strptime(d["at"], "%H:%M:%S").time()).timestamp()
             counts = d.get("funnel", {}).get("counts", {})
             for source, calls in spot.items():
                 if source in ("spotify", "spotify:search"):
@@ -68,6 +86,11 @@ def import_log(
     block_until = block_until or stored_block_until(store_path)
     if not block_until:
         raise ValueError("No block time known: pass --block-until (epoch seconds).")
+    if quota._get("incident_dating") != 2:
+        # Rows imported before the dating fix used the file date for every run: drop and redo.
+        quota.db.execute("DELETE FROM ledger WHERE key LIKE ?", (LABEL + ":%",))
+        quota.db.execute("DELETE FROM trips WHERE key=?", (LABEL,))
+        quota._put("incident_dating", 2)
     rows = list(log_rows(bench_dir))
     # block_until - Retry-After is only good to a few minutes (the block time was entered by
     # hand), and no request can have been accepted after the trip, so never place it earlier

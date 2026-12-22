@@ -126,9 +126,7 @@ def test_old_generations_are_rejected_with_a_clear_message(client):
 
 
 def test_status_reports_an_active_spotify_block_without_secrets(client):
-    client.app.state.store.put(
-        "spotify_block", {"until": time.time() + 3600, "kind": "quota", "reason": "x"}
-    )
+    client.app.state.quota.set_block(time.time() + 3600, "quota", "x")  # the ledger owns the block
     status = client.get("/api/status").json()
     assert (
         status["spotify_block"]["kind"] == "quota"

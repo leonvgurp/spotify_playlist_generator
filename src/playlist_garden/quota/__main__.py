@@ -40,7 +40,7 @@ def main(argv=None):
         s = q.state()
         b = s["block"]
         print("Spotify:", f"BLOCKED ({b['kind']}) until {when(b['until'])}" if b else "not blocked")
-        print(f"window {s['window_hours']:g} h (type unknown); units now {s['units_in_window']:g}")
+        print(f"window {s['window_hours']:g} h (ASSUMED window, type unknown); units now {s['units_in_window']:g}")
         for g in s["groups"]:
             if g["calls"] or g["last_ts"]:
                 print(

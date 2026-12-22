@@ -70,7 +70,7 @@ class Pacer:
 class Quota:
     def __init__(self, path, clock=time.time):
         self.path, self.clock = path, clock
-        self.db = sqlite3.connect(path, timeout=10)
+        self.db = sqlite3.connect(path, timeout=10, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
@@ -357,7 +357,7 @@ def peak_rate(rows):
 
 
 def summary(units, hw, hw_approx, ceil, working, margin, block):
-    parts = [f"Counted units in the window now: {units:g}."]
+    parts = [f"Counted units in the (assumed) window now: {units:g}."]
     parts.append(
         f"Highest reached with every request accepted: {hw:g}"
         + (" (depends on approximate imported rows)." if hw_approx else ".")

@@ -137,8 +137,9 @@ def test_quota_exceeded_is_never_retried_and_trips_a_persistent_breaker(tmp_path
                 with pytest.raises(ProviderQuotaExceeded, match="available again"):
                     await spotify.call("GET", "/search")
         assert len(hits) == 1  # no retry, and the 2nd and 3rd calls were refused locally
-        block = store.get("spotify_block")
+        block = spotify.quota.block()
         assert block["kind"] == "quota" and block["reason"] == "QUOTA_EXCEEDED"
+        assert store.get("spotify_block") is None  # no second copy of the block exists
 
     asyncio.run(scenario())
 
@@ -170,6 +171,6 @@ def test_plain_rate_limit_retries_then_blocks_for_the_stated_time(tmp_path, monk
             with pytest.raises(ProviderRateLimited):
                 await spotify.call("GET", "/search")
         assert len(hits) == 5  # 1 + 4 retries
-        assert store.get("spotify_block")["kind"] == "rate"
+        assert spotify.quota.block()["kind"] == "rate"
 
     asyncio.run(scenario())
