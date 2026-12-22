@@ -125,11 +125,16 @@ def test_stage_commands_print_codes_and_counts_only(world, capsys, caplog):
         reg.upsert_recording(mbid(r), title=f"Song {r}", credit_name=f"Artist {r}", length_ms=200000 + r * 1000, isrcs=[f"ISRC{r:03d}"])  # fmt: skip
     for r in range(1, 4):  # three ids from labs: the ones stages 2 and 4 use
         reg.set_map(mbid(r), f"ZQXLABSID{r:013d}", "labs", "unverified")
+    baseline = log.read_text().count(
+        "Live Spotify stage run"
+    )  # the copy of the real log has entries
     for stage in ("1", "2", "3", "4"):
         assert spotify_stage.main([stage, "--yes"]) == 0, stage
     text = clean(capsys, caplog)
     assert "ledger rows by group" in text and "OK: ledger matches the plan." in text
-    assert log.read_text().count("Live Spotify stage run") == 4  # each stage logged itself
+    assert (
+        log.read_text().count("Live Spotify stage run") - baseline == 4
+    )  # each stage logged itself
     files = ReviewFiles(s.data_dir, store.vault, 48)
     assert {f.stem for f in files.files()} >= {
         "stage-3",
