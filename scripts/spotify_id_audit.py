@@ -99,7 +99,10 @@ async def build_sample(args):
         pool = []
         for m, name, rank, origin in recs[: args.mb_cap]:
             c = canon_of.get(m, m)
-            rec = await data.mb(f"recording/{c}", inc="url-rels+isrcs+artist-credits")
+            try:
+                rec = await data.mb(f"recording/{c}", inc="url-rels+isrcs+artist-credits")
+            except ProviderError:
+                continue  # a merged or removed MBID: skip it
             f, ids = facts(rec), mb_ids(rec)
             labs_id = (labs.get(c) or [None])[0]
             pool.append({"mbid": c, "band": band_of(rank), "rank_in_artist": rank, "origin": origin, "labs_id": labs_id, "mb_ids": ids, "id_source": id_source(labs_id, ids), **f})  # fmt: skip
