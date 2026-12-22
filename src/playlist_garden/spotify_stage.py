@@ -100,6 +100,9 @@ async def main_async(args):
     if quota.block() or info["gate"] in ("likely exceeds", "blocked"):
         print(f"Refused: the meter says '{info['gate']}'. Nothing was sent.")
         return 3
+    if info["gate"] == "uncertain" and not (args.yes or args.force):
+        print("Refused: the meter is uncertain about this plan (nothing proven for the planned group). Run again with --yes. Nothing was sent.")  # fmt: skip
+        return 3
     quota.default_source = f"stage-{stage}"
     started = datetime.now().timestamp()
     os.environ["ALLOW_LIVE_SPOTIFY"] = "1"  # this run only

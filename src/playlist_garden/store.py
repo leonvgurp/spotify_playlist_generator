@@ -58,6 +58,15 @@ class Store:
                 db.close()
             self.put("vacuumed_after_encryption", True)
 
+    def vacuum(self):
+        """Rewrite the database file with secure_delete on, so deleted rows leave no remnants."""
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("VACUUM")
+        finally:
+            db.close()
+
     def get(self, key, default=None):
         with self.connect() as db:
             row = db.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()

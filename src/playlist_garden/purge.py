@@ -68,22 +68,32 @@ def inventory(settings, store, registry, tmp_roots=TMP_ROOTS):
     }
 
 
-def purge(settings, store, registry, legacy="keep", tmp_roots=TMP_ROOTS):
+def purge(settings, store, registry, select=(), legacy="keep", tmp_roots=TMP_ROOTS):
+    """Delete ONLY what was approved: files named in `select` (benchmark, /tmp and audit files,
+    by file name), legacy generations if legacy == 'delete', and expired registry rows. Then
+    VACUUM the app store with secure_delete so nothing deleted lingers in free pages."""
+    wanted = set(select)
     done = {"expired_registry_rows": registry.purge_expired()}
-    removed = 0
+    removed = []
     for f in [
         *benchmark_files(settings.data_dir),
         *tmp_files(tmp_roots),
         *audit_files(settings.data_dir),
     ]:
-        Path(f).unlink(missing_ok=True)
-        removed += 1
-    done["files_deleted"] = removed
+        if Path(f).name in wanted:
+            Path(f).unlink(missing_ok=True)
+            removed.append(Path(f).name)
+    done["files_deleted"] = len(removed)
+    unknown = sorted(wanted - set(removed))
+    if unknown:
+        done["not_found"] = unknown
     if legacy == "delete":
         with store.connect() as db:
             done["legacy_generations_deleted"] = db.execute(
                 "DELETE FROM generations WHERE COALESCE(json_extract(document,'$.algorithm_version'),'') != 'open-data-v1'"  # fmt: skip
             ).rowcount
+    store.vacuum()
+    done["vacuumed"] = True
     return done
 
 
@@ -96,6 +106,9 @@ def main(argv=None):
     ap.add_argument("--inventory", action="store_true")
     ap.add_argument("--confirm", action="store_true")
     ap.add_argument("--legacy-generations", choices=["delete", "keep"], default="keep")
+    ap.add_argument(
+        "--select", default="", help="comma-separated file names to delete (from --inventory)"
+    )
     args = ap.parse_args(argv)
     s = Settings.load()
     store = Store(s.data_dir)
@@ -109,7 +122,11 @@ def main(argv=None):
         print("legacy_generations:", inv["legacy_generations"])
         print("registry rows (kind, status, count):", inv["registry_rows"])
     elif args.confirm:
-        print(purge(s, store, reg, args.legacy_generations))
+        chosen = [n for n in args.select.split(",") if n]
+        if not chosen and args.legacy_generations != "delete":
+            print("Nothing selected. Name files with --select a.json,b.jsonl and/or --legacy-generations delete.")  # fmt: skip
+            return 2
+        print(purge(s, store, reg, chosen, args.legacy_generations))
     else:
         print({"expired_registry_rows_deleted": reg.purge_expired()})
     return 0

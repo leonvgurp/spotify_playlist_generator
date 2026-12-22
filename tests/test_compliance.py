@@ -256,12 +256,19 @@ def test_inventory_lists_counts_and_metadata_without_opening_files_and_purge_del
     assert [m["name"] for m in inv["tmp_files"]] == ["bakeoff_spotify_out.txt"]
     assert inv["audit_files"][0]["name"] == "report-labels.txt" and inv["legacy_generations"] == 1
     assert "SPOTIFY-CONTENT-MARKER" not in json.dumps(inv)
-    done = purge.purge(s, store, reg, legacy="keep", tmp_roots=roots)
-    assert done["files_deleted"] == 4 and (fake_tmp / "unrelated.txt").exists()
+    nothing = purge.purge(s, store, reg, select=(), legacy="keep", tmp_roots=roots)
+    assert (
+        nothing["files_deleted"] == 0 and (tmp_path / "benchmark" / "smoke.jsonl").exists()
+    )  # only what is approved
+    done = purge.purge(s, store, reg, select=("inputs.json", "bakeoff_spotify_out.txt", "report-labels.txt", "ghost.txt"), legacy="keep", tmp_roots=roots)  # fmt: skip
+    assert done["files_deleted"] == 3 and done["not_found"] == ["ghost.txt"] and done["vacuumed"]
+    assert (tmp_path / "benchmark" / "smoke.jsonl").exists() and (
+        fake_tmp / "unrelated.txt"
+    ).exists()
     assert (tmp_path / "benchmark" / "eval" / "keep.json").exists() and purge.legacy_count(
         store
     ) == 1
-    purge.purge(s, store, reg, legacy="delete", tmp_roots=roots)
+    purge.purge(s, store, reg, select=(), legacy="delete", tmp_roots=roots)
     assert purge.legacy_count(store) == 0 and store.generation("open1")
 
 

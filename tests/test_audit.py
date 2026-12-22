@@ -71,3 +71,15 @@ def test_a_blocked_account_is_refused_before_any_request(tmp_path, monkeypatch, 
     Quota.open(tmp_path).set_block(time.time() + 3600, "quota", "QUOTA_EXCEEDED")
     assert stage_main(["1"]) == 3
     assert "Refused" in capsys.readouterr().out
+
+
+def test_an_uncertain_stage_needs_yes_and_a_proven_one_does_not(tmp_path, monkeypatch, capsys):
+    from playlist_garden.secure import Vault
+    from playlist_garden.store import Store
+
+    keys = tmp_path.parent / (tmp_path.name + "-keys")
+    s = Settings(data_dir=tmp_path, key_file=keys / "secret.key")
+    Store(tmp_path, Vault(s.key_file)).put("token", {"access_token": "t", "expires_at": 9e12, "refresh_token": "r"})  # fmt: skip
+    monkeypatch.setattr(Settings, "load", classmethod(lambda cls: s))
+    assert stage_main(["1"]) == 3  # the me group has never been used: uncertain, so --yes is needed
+    assert "--yes" in capsys.readouterr().out

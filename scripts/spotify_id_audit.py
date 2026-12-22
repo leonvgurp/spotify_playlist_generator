@@ -32,10 +32,8 @@ import httpx
 
 from playlist_garden.audit import (
     CATEGORIES,
-    band_of,
     classify,
     deltas,
-    frame_split,
     id_source,
     rates,
 )  # noqa: E501
@@ -49,7 +47,6 @@ from playlist_garden.review import ReviewFiles
 from playlist_garden.secure import Vault
 from playlist_garden.spotify_pick import Recording, candidate_from
 from playlist_garden.store import Store
-from playlist_garden.walk import ALGORITHM
 
 SEED = 42
 
@@ -77,31 +74,38 @@ def facts(rec):
     return {"title": rec.get("title", ""), "artists": names, "length_ms": rec.get("length"), "isrcs": rec.get("isrcs") or []}  # fmt: skip
 
 
+PER_GENERATION = 20
+
+
 def saved_rows(store):
-    """Selected and reserve rows with a labs id from saved OPEN-DATA generations only (legacy
-    generations may hold Spotify Content and are never read), plus the evaluation outputs."""
+    """Selected (non-locked, non-reserve) rows with a third-party id from saved OPEN-DATA
+    generations only (legacy generations may hold Spotify Content and are never read), at most
+    PER_GENERATION per generation so no genre dominates. -> (rows, per-generation counts)."""
     docs = []
     with store.connect() as db:
-        docs += [json.loads(raw) for (raw,) in db.execute("SELECT document FROM generations WHERE json_extract(document,'$.algorithm_version')='open-data-v1'")]  # fmt: skip
+        for gid, raw in db.execute("SELECT id, document FROM generations WHERE json_extract(document,'$.algorithm_version')='open-data-v1'"):  # fmt: skip
+            docs.append((f"store-{gid[:8]}", json.loads(raw)))
     for path in sorted(Path("data/benchmark/eval").glob("*.json")):
         try:
             d = json.loads(path.read_text())
         except ValueError:
             continue
         if isinstance(d, dict) and d.get("kind") == "open":
-            docs.append(d)
-    rows, seen, seeds = [], set(), {}
-    for d in docs:
-        for s in d.get("snapshot", {}).get("walk", {}).get("seeds", {}).values():
-            if s.get("mbid"):
-                seeds[s["mbid"]] = s["name"]
-        for r in d.get("tracks", []):
-            m = r.get("recording_mbid")
-            if m and r.get("spotify_id") and not r.get("locked") and m not in seen:
-                seen.add(m)
-                rows.append({"mbid": m, "labs_id": r["spotify_id"]})
-    random.Random(SEED).shuffle(rows)
-    return rows, seeds
+            docs.append((path.stem, d))
+    rows, seen, per = [], set(), {}
+    rng = random.Random(SEED)
+    for origin, d in docs:
+        mine = [r for r in d.get("tracks", []) if r.get("recording_mbid") and r.get("spotify_id") and not r.get("locked") and not r.get("reserve")]  # fmt: skip
+        rng.shuffle(mine)
+        for r in mine:
+            if per.get(origin, 0) >= PER_GENERATION:
+                break
+            if r["recording_mbid"] in seen:
+                continue
+            seen.add(r["recording_mbid"])
+            per[origin] = per.get(origin, 0) + 1
+            rows.append({"mbid": r["recording_mbid"], "labs_id": r["spotify_id"], "origin": origin})
+    return rows, per
 
 
 async def lb_top(client, token, mbid):
@@ -125,47 +129,39 @@ async def build_sample(args):
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
         cache = DiskCache(settings.data_dir / "musicbrainz_cache.sqlite3")
         data = OpenData(client, Metrics(), cache=cache, contact=settings.open_data_contact, mb_limiter=RateLimiter(1.05))  # fmt: skip
-        saved, seeds = saved_rows(store)
-        print(f"saved open-data generations: {len(saved)} usable rows, {len(seeds)} seed artists")
+        saved, per_generation = saved_rows(store)
+        print(
+            f"saved open-data generations: {len(per_generation)}; usable selected rows: {len(saved)}"
+        )
         playlist, stress = [], []
+        dropped = Counter()
 
-        async def describe(m, frame, rank=None):
+        async def describe(m, frame, origin, rank=None):
             try:
                 rec = await data.mb(f"recording/{m}", inc="url-rels+isrcs+artist-credits")
             except ProviderError:
+                dropped["lookup-failed"] += 1
                 return None
             labs = (await data.spotify_ids([m]))[0]
             labs_id = labs[0] if labs else None
             mbs = mb_ids(rec)
+            if not labs_id and not mbs:
+                dropped["no-third-party-id"] += 1
+                return None
             f = facts(rec)
             registry.upsert_recording(m, title=f["title"], credit_name=(f["artists"] or [""])[0], length_ms=f["length_ms"] or 0, isrcs=f["isrcs"])  # fmt: skip
             if labs_id:
                 registry.set_map(m, labs_id, "labs", "unverified")
             for i in mbs:
                 registry.set_map(m, i, "musicbrainz-url", "unverified")
-            return {"mbid": m, "frame": frame, "rank": rank, "source": id_source(labs_id, mbs), "labs": bool(labs_id), "mb": bool(mbs), "disagree": bool(labs_id and mbs and labs_id not in mbs)}  # fmt: skip
+            return {"mbid": m, "frame": frame, "origin": origin, "rank": rank, "source": id_source(labs_id, mbs), "labs": bool(labs_id), "mb": bool(mbs), "disagree": bool(labs_id and mbs and labs_id not in mbs)}  # fmt: skip
 
-        # frame 1 (playlist-like): saved rows with a labs id, then top recordings of neighbours
-        for r in saved[:80]:
-            d = await describe(r["mbid"], "playlist-like")
+        # frame 1 (playlist-like): selected rows of every saved generation
+        for r in saved:
+            d = await describe(r["mbid"], "playlist-like", r["origin"])
             if d:
                 playlist.append(d)
-        near = {}
-        for m in list(seeds)[:20]:
-            rows = await data.labs_get("similar-artists", artist_mbids=m, algorithm=ALGORITHM)
-            near.update(
-                {n["artist_mbid"]: n["name"] for n in rng.sample(rows[:30], min(3, len(rows)))}
-            )
         token = settings.listenbrainz_token
-        for m in list(near)[:40]:
-            body = await lb_top(client, token, m)
-            if body:
-                top = sorted(body, key=lambda x: -(x.get("total_listen_count") or 0))[:10]
-                for rec in rng.sample(top, min(1, len(top))):
-                    c = (await data.canonical_rows([rec["recording_mbid"]]))[0]
-                    d = await describe(c["canonical_recording_mbid"], "playlist-like", band_of(1))
-                    if d:
-                        playlist.append(d)
         # frame 2 (stress): tail ranks, MusicBrainz-only ids, labs/MusicBrainz disagreements
         names = {}
         for name in FRAME:
@@ -181,42 +177,61 @@ async def build_sample(args):
             tail = top[100:]
             for rec in rng.sample(tail, min(5, len(tail))):
                 c = (await data.canonical_rows([rec["recording_mbid"]]))[0]
-                d = await describe(c["canonical_recording_mbid"], "stress", 101)
+                d = await describe(c["canonical_recording_mbid"], "stress", "frame-artist", 101)
                 if d:
                     stress.append(d)
-    keep_p = [d for d in playlist if d["labs"] or d["mb"]]
-    keep_s = [d for d in stress if d["mb"] and not d["labs"] or d["disagree"] or d["labs"]]
-    rng.shuffle(keep_p)
-    rng.shuffle(keep_s)
-    # a disagreement gives two ids (one per side); everything else one
-    items = []
-    for d in keep_p + keep_s:
+    rng.shuffle(playlist)
+    rng.shuffle(stress)
+
+    def ids_of(d):  # a disagreement gives two ids (one per side); everything else one
         sides = (
             ["labs", "musicbrainz"] if d["disagree"] else ["labs" if d["labs"] else "musicbrainz"]
         )
-        for side in sides:
-            items.append(
-                {
-                    "mbid": d["mbid"],
-                    "frame": d["frame"],
-                    "stratum": f"{d['frame']}/{d['source']}",
-                    "side": side,
-                }
-            )
-    p_items = [i for i in items if i["frame"] == "playlist-like"]
-    s_items = [i for i in items if i["frame"] == "stress"]
-    n_play, n_stress = frame_split(ROUND)
-    rounds = []
-    for r in range(3):  # round 3 exists only if the owner asks for it
-        rounds.append(
-            p_items[r * n_play : (r + 1) * n_play] + s_items[r * n_stress : (r + 1) * n_stress]
-        )
-    out = [dict(i, round=n + 1) for n, lst in enumerate(rounds) for i in lst]
+        return [{"mbid": d["mbid"], "frame": d["frame"], "origin": d["origin"], "stratum": f"{d['frame']}/{d['source']}", "side": side} for side in sides]  # fmt: skip
+
+    s_items = [i for d in stress for i in ids_of(d)]  # the stress frame as it naturally exists
+    budget = max(0, 200 - len(s_items))  # about 200 ids in all
+    # round-robin over the saved generations, so no genre or generation dominates the frame
+    by_origin = {}
+    for d in playlist:
+        by_origin.setdefault(d["origin"], []).append(d)
+    p_items, queues = [], [by_origin[k] for k in sorted(by_origin)]
+    while queues and len(p_items) < budget:
+        for q in list(queues):
+            got = ids_of(q.pop(0))
+            if len(p_items) + len(got) <= budget:
+                p_items += got
+            if not q:
+                queues.remove(q)
+            if len(p_items) >= budget:
+                break
+    total = len(p_items) + len(s_items)
+    n_rounds = min(3, max(2, -(-total // 100)))  # round 3 only if the total exceeds 200
+    out = [
+        dict(i, round=k % n_rounds + 1) for k, i in enumerate(p_items + s_items)
+    ]  # 100 per round
     audit_dir().mkdir(parents=True, exist_ok=True)
     (audit_dir() / "sample.json").write_text(json.dumps({"seed": SEED, "created": datetime.now().isoformat(), "items": out}, indent=1))  # fmt: skip
-    print("items per round:", dict(Counter(i["round"] for i in out)))
-    print("per round and frame:", dict(Counter((i["round"], i["frame"]) for i in out)))
-    print("per stratum:", dict(Counter(i["stratum"] for i in out)))
+    from playlist_garden.audit import wilson
+
+    print("\nAggregates (no Spotify call was made):")
+    print(
+        f"  usable ids: playlist-like {len(p_items)}, stress {len(s_items)}, total {total}; rounds {n_rounds}"
+    )
+    print("  items dropped (no usable third-party id or lookup failed):", dict(dropped))
+    print("  per stratum:", dict(sorted(Counter(i["stratum"] for i in out).items())))
+    print(
+        "  per origin (playlist-like ids):",
+        dict(sorted(Counter(i["origin"] for i in p_items).items())),
+    )
+    print(
+        "  per round and frame:",
+        dict(sorted(Counter((i["round"], i["frame"]) for i in out).items())),
+    )
+    for n_ids in sorted(Counter(i["round"] for i in out).items()):
+        print(f"  round {n_ids[0]}: {n_ids[1]} ids -> {-(-n_ids[1] // 50)} requests of GET /tracks = {n_ids[1]} units")  # fmt: skip
+    for name, n in (("playlist-like", len(p_items)), ("stress", len(s_items))):
+        print(f"  95% upper bound if 0 hard errors in {name} (n={n}): {wilson(0, n)[1]:.1%}")
 
 
 def round_items(n):
@@ -232,7 +247,7 @@ async def live(args):
     quota.default_source = "stage-audit"
     items = []
     for i in round_items(args.n):
-        best = [m for m in registry.maps(i["mbid"]) if m["source_kind"] == "third-party" and m["spotify_id"] and m["how"] == ("labs" if i["side"] == "labs" else "musicbrainz-url")]  # fmt: skip
+        best = [m for m in registry.maps(i["mbid"]) if m["source_kind"] == "third-party" and m["spotify_id"] and (m["how"] == ("labs" if i["side"] == "labs" else "musicbrainz-url") or i["stratum"].endswith("both-agree"))]  # fmt: skip
         if best:
             items.append({**i, "_id": best[0]["spotify_id"]})
     units = {"tracks": len(items)}

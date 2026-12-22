@@ -70,3 +70,8 @@ Date I checked the retention and training settings of each tool listed above:
 - Tool: Claude Code (model named in the commit trailers)
 - Notes: the entry above said the scripts no longer print such fields. That was not yet true: popularity_bakeoff.py still printed Spotify-derived lines. Both Spotify-calling legacy scripts (benchmark_walk.py and popularity_bakeoff.py) were removed from the working tree today; they remain in git history, and nothing in the repository now calls the Spotify API except the metered provider, the export pipeline and the audit and stage commands, which print codes only
 - Spotify Content seen in tool output: none
+
+### 2026-12-22 11:07 UTC · 2e513b1 · follow-up: purge, audit top-up, stage 1 preparation
+- Tool: Claude Code (model named in the commit trailers)
+- Notes: deleted the Spotify-derived inventory items the owner selected, added eight genre generations from open data, rebuilt the audit sample (MBIDs and strata only), made uncertain stages require --yes; no live Spotify call was made
+- Spotify Content seen in tool output: none
