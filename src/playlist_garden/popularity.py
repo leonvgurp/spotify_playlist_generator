@@ -21,7 +21,9 @@ import httpx
 API = "https://api.listenbrainz.org"
 USER_AGENT = "playlist-garden/0.1"
 LABEL = "popularity: ListenBrainz listens"
-KEEP = 40  # recordings kept per artist (the API returns every recording, often thousands)
+KEEP = 40
+MIN_PAUSE = 5.0  # seconds to pause after a 429 or a non-JSON 200 (first Retry-After if longer)
+MAX_PAUSE = 15.0  # recordings kept per artist (the API returns every recording, often thousands)
 
 
 class ListenBrainzPopularity:
@@ -127,69 +129,104 @@ class ListenBrainzPopularity:
             self.queue_s += time.perf_counter() - queued
             if not self.enabled:
                 return None
-            wait = self._pause_until - time.monotonic()
-            if wait > 0:
-                self.sleep_s += min(wait, 15)
-                if self.metrics is not None:
-                    self.metrics.wait["listenbrainz:popularity"] += min(wait, 15)
-                await asyncio.sleep(min(wait, 15))
-            if self.pacer is not None:
-                await self.pacer._pace()
-            started = time.perf_counter()
-            self.calls += 1
-            try:
-                response = await self.client.get(
-                    f"{API}/1/popularity/top-recordings-for-artist/{artist_mbid}",
-                    headers={"Authorization": f"Token {self._token}", "User-Agent": USER_AGENT},
-                    timeout=30,
-                )
-            except httpx.HTTPError as error:
-                self.fallbacks += 1
-                kind = "timeout" if isinstance(error, httpx.TimeoutException) else "network"
-                self._event(kind, time.perf_counter() - started, error=type(error).__name__)
-                return None
-            finally:
-                elapsed = time.perf_counter() - started
-                if self.metrics is not None:
-                    self.metrics.record("listenbrainz:popularity", elapsed)
-            self._read_limits(response)
-            if self.pacer is not None:
-                self.pacer._read_limits(response)
-            status = response.status_code
-            if status != 200 or elapsed > 5:
-                self._event(
-                    f"http_{status}" if status != 200 else "slow_ok",
-                    elapsed,
-                    status=status,
-                    retry_after=response.headers.get("Retry-After"),
-                )
-            if status in (401, 403):
-                self.stopped = True
-                self._note("ListenBrainz token rejected; using the popularity proxy instead.")
-                return None
-            if status == 429:
-                try:
-                    delay = float(response.headers.get("Retry-After", "30"))
-                except ValueError:
-                    delay = 30.0
-                self.stopped = True
-                self.blocked_until = time.time() + delay
-                self._note(
-                    "ListenBrainz rate limit reached; using the popularity proxy for the rest."
-                )
-                return None
-            if status != 200:
-                self.fallbacks += 1
-                return None
-            try:
-                rows = self.compact(response.json())
-            except (ValueError, KeyError, TypeError):
-                self.fallbacks += 1
-                self._event("bad_response", elapsed, status=status, **self._describe(response))
-                return None
-        if self.cache:
-            self.cache.put(json.dumps(key), rows)
-        return rows
+            kind, rows, info = await self._attempt(artist_mbid)
+            if kind == "limited":
+                # A 429, or a 200 with a page instead of JSON: pause the shared pace, ask once more.
+                pause = min(max(info["retry_after"], MIN_PAUSE), MAX_PAUSE)
+                self._pause(pause)
+                first = info
+                kind, rows, info = await self._attempt(artist_mbid, retry_of=(first, pause))
+                if kind == "limited":
+                    return self._give_up(info)
+            if kind == "ok" and rows is not None:
+                if self.cache:
+                    self.cache.put(json.dumps(key), rows)
+                return rows
+            return None
+
+    def _pause(self, seconds):
+        self._pause_until = max(self._pause_until, time.monotonic() + seconds)
+        if self.pacer is not None:
+            self.pacer.pause(seconds)
+
+    def _give_up(self, info):
+        """Still limited after the one retry: what the old behaviour did."""
+        if info["status"] == 429:
+            self.stopped = True
+            self.blocked_until = time.time() + max(info["retry_after_raw"], 30.0)
+            self._note("ListenBrainz rate limit reached; using the popularity proxy for the rest.")
+        else:
+            self.fallbacks += 1
+        return None
+
+    async def _attempt(self, artist_mbid, retry_of=None):
+        """One request. -> (kind, rows, info), kind in ok | limited | fail | stop."""
+        wait = self._pause_until - time.monotonic()
+        if wait > 0:
+            self.sleep_s += min(wait, MAX_PAUSE)
+            if self.metrics is not None:
+                self.metrics.wait["listenbrainz:popularity"] += min(wait, MAX_PAUSE)
+            await asyncio.sleep(min(wait, MAX_PAUSE))
+        if self.pacer is not None:
+            await self.pacer._pace()
+        started = time.perf_counter()
+        self.calls += 1
+        try:
+            response = await self.client.get(
+                f"{API}/1/popularity/top-recordings-for-artist/{artist_mbid}",
+                headers={"Authorization": f"Token {self._token}", "User-Agent": USER_AGENT},
+                timeout=30,
+            )
+        except httpx.HTTPError as error:
+            self.fallbacks += 1
+            kind = "timeout" if isinstance(error, httpx.TimeoutException) else "network"
+            self._event(kind, time.perf_counter() - started, error=type(error).__name__)
+            return "fail", None, {}
+        finally:
+            elapsed = time.perf_counter() - started
+            if self.metrics is not None:
+                self.metrics.record("listenbrainz:popularity", elapsed)
+        self._read_limits(response)
+        if self.pacer is not None:
+            self.pacer._read_limits(response)
+        status = response.status_code
+        raw = response.headers.get("Retry-After", "")
+        first = raw.split(",")[0].strip()
+        try:
+            retry_after = float(first)
+        except ValueError:
+            retry_after = 0.0
+        extra = {}
+        if retry_of:
+            extra = {"retried_after_s": retry_of[1], "is_retry": True}
+        if status in (401, 403):
+            self._event(f"http_{status}", elapsed, status=status, **extra)
+            self.stopped = True
+            self._note("ListenBrainz token rejected; using the popularity proxy instead.")
+            return "stop", None, {}
+        if status == 429:
+            self._event("http_429", elapsed, status=status, retry_after=raw or None, **self._describe(response), **extra)  # fmt: skip
+            return "limited", None, {"status": 429, "retry_after": retry_after or 0.0, "retry_after_raw": retry_after or 30.0}  # fmt: skip
+        if status != 200:
+            self._event(f"http_{status}", elapsed, status=status, retry_after=raw or None, **extra)
+            self.fallbacks += 1
+            return "fail", None, {}
+        try:
+            body = response.json()
+        except ValueError:  # 200 with a page instead of JSON: treated like a rate limit
+            self._event("bad_response", elapsed, status=status, **self._describe(response), **extra)
+            return "limited", None, {"status": 200, "retry_after": retry_after or 0.0, "retry_after_raw": 30.0}  # fmt: skip
+        try:
+            rows = self.compact(body)
+        except (KeyError, TypeError):
+            self.fallbacks += 1
+            self._event("bad_response", elapsed, status=status, **self._describe(response), **extra)
+            return "fail", None, {}
+        if elapsed > 5:
+            self._event("slow_ok", elapsed, status=status, **extra)
+        if retry_of:
+            self._event("retry_ok", elapsed, status=status, **extra)
+        return "ok", rows, {}
 
     def _read_limits(self, response):
         """Slow down before the window is spent, using the API's own headers."""

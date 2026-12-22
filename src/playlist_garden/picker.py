@@ -249,7 +249,7 @@ class RecordingPicker:
         results = await asyncio.gather(*(pop.top_recordings(m) for m in artists))
         items = []
         failed = sum(1 for rows in results if rows is None)
-        if artists and failed / len(artists) > 0.25 and pop.reasons:
+        if artists and (failed >= 3 or failed / len(artists) > 0.10) and pop.reasons:
             reason, n = pop.reasons.most_common(1)[0]
             pop._note(
                 f"ListenBrainz listens could not be fetched for {failed} of {len(artists)} artists "
