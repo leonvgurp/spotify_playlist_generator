@@ -40,6 +40,7 @@ from .providers import LastFM, ProviderError, Spotify, artist_from, track_from
 from .quota import GROUPS
 from .recipe import MAX_BYTES, RecipeError, build_recipe, load_recipe
 from .recommendations import ShortageError, document, select
+from .registry import Registry
 from .replay import compare as replay_compare
 from .replay import offline as replay_offline
 from .replay import rows_of as replay_rows
@@ -60,6 +61,7 @@ def create_app(settings=None):
         csrf = store.get("csrf") or secrets.token_urlsafe(32)
         store.put("csrf", csrf)
         app.state.store, app.state.csrf = store, csrf
+        app.state.registry = Registry(store)
         app.state.jobs, app.state.tasks = {}, set()
         app.state.mutation_lock = asyncio.Lock()
         app.state.mb_limiter = RateLimiter(1.05)
@@ -483,12 +485,14 @@ def create_app(settings=None):
                     progress=lambda m: job.update(message=m),
                     popularity=pop,
                     lb=lb,
+                    registry=app.state.registry,
                 )
             if pop is not None and pop.blocked_until > time.time():
                 app.state.store.put("listenbrainz_block", pop.blocked_until)  # honour Retry-After
             if replay_of:
                 doc["replay_of"] = replay_of
             app.state.store.save(doc)
+            app.state.registry.record_generation(doc)
             job.update(status="complete", generation_id=doc["id"], message="Preview ready")
         except TimeoutError:
             job.update(status="failed", message="Generation exceeded fifteen minutes. Retry later.")

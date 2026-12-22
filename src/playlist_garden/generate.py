@@ -367,6 +367,7 @@ async def generate(
     popularity=None,
     candidate_source=None,
     lb=None,
+    registry=None,
 ):
     """Network path (MusicBrainz + labs). `have` and `picks_cache` come from an earlier snapshot."""
     say = progress or (lambda m: None)
@@ -413,7 +414,11 @@ async def generate(
         for reason, count in lb.events.items():
             funnel.dropped[f"listenbrainz:{reason}"] += count
         funnel.counts["listenbrainz_extra_calls"] = sum(lb.calls.values())
-    return _finish(request, walk, picker, funnel, locked, chosen, add)
+    doc = _finish(request, walk, picker, funnel, locked, chosen, add)
+    if registry is not None:
+        # Spotify ids already learned (local registry only; Spotify is never contacted here).
+        doc["snapshot"]["registry_ids_filled"] = registry.fill_rows(doc["tracks"])
+    return doc
 
 
 async def rescore(request: OpenRequest, snapshot: dict):
