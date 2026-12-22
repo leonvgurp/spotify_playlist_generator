@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hashlib
 import logging
+import os
 import re
 import secrets
 import time
@@ -176,8 +177,9 @@ class Spotify:
     base = "https://api.spotify.com/v1"
     token_url = "https://accounts.spotify.com/api/token"
 
-    def __init__(self, settings, store, client, quota=None):
+    def __init__(self, settings, store, client, quota=None, live_only=False):
         self.settings, self.store, self.client = settings, store, client
+        self.live_only = live_only  # export/stage tools: refuse unless a live run was authorised
         self.token_lock = asyncio.Lock()
         # Every request goes through this ledger (data/quota.sqlite3, next to the store). The
         # quota meter owns the block state; an old `spotify_block` store record is adopted once.
@@ -264,6 +266,8 @@ class Spotify:
             return token["access_token"]
 
     async def call(self, method, path, **kwargs):
+        if self.live_only and os.environ.get("ALLOW_LIVE_SPOTIFY") != "1":
+            raise ProviderError("Live Spotify calls are not authorised for this run.")
         # Circuit breaker: the quota ledger holds the block (from a 429) until it expires, so
         # scripts and the app cannot extend a penalty by retrying. `request_json` calls
         # `quota.guard` before every request, so a blocked call never reaches Spotify.

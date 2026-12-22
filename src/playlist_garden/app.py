@@ -211,6 +211,7 @@ def create_app(settings=None):
     @app.post("/api/disconnect")
     async def disconnect():
         app.state.store.delete("token")
+        app.state.store.clear_account_exports(settings.data_dir / "exports")
         return {"connected": False}
 
     @app.get("/api/search")

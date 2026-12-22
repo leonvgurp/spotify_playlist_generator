@@ -23,7 +23,21 @@ SCHEMA = "playlist-garden/generation"
 SCHEMA_VERSION = 1
 MAX_BYTES = 20 * 1024 * 1024
 SCHEMA_FILE = Path(__file__).resolve().parents[2] / "schema" / "generation.schema.json"
-ACCOUNT_FIELDS = {"user_id", "display_name", "email", "owner", "account", "playlist_id", "playlist_url", "snapshot_id"}  # fmt: skip
+ACCOUNT_FIELDS = {
+    "user_id",
+    "display_name",
+    "email",
+    "owner",
+    "account",
+    "country",
+    "product",
+}  # never kept
+PLAYLIST_FIELDS = {
+    "playlist_id",
+    "playlist_url",
+    "url",
+    "snapshot_id",
+}  # kept only with include_export
 
 
 class RecipeError(ValueError):
@@ -148,14 +162,16 @@ def app_info() -> AppInfo:
     )
 
 
-def redact_export(export: dict | None, include: bool):
-    """Drops account and playlist identifiers always; keeps the rest only when asked."""
-    if not export or not include:
+def redact_export(export: dict | None, include_playlist_ids: bool):
+    """The export section: dropped rows and reason codes stay; account fields never do; playlist
+    ids and links only when asked for."""
+    if not export:
         return None
+    drop = ACCOUNT_FIELDS | (set() if include_playlist_ids else PLAYLIST_FIELDS)
 
     def clean(value):
         if isinstance(value, dict):
-            return {k: clean(v) for k, v in value.items() if k not in ACCOUNT_FIELDS}
+            return {k: clean(v) for k, v in value.items() if k not in drop}
         if isinstance(value, list):
             return [clean(v) for v in value]
         return value

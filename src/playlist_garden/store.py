@@ -67,3 +67,22 @@ class Store:
             for (raw,) in rows
             if (d := json.loads(raw))
         ]
+
+    def clear_account_exports(self, exports_dir=None):
+        """Disconnect: forget everything tied to the Spotify account (playlist ids and links,
+        export state, saved export results). Registry ids are catalogue facts and stay."""
+        cleared = 0
+        with self.connect() as db:
+            rows = db.execute("SELECT id, document FROM generations").fetchall()
+            for gid, raw in rows:
+                doc = json.loads(raw)
+                if doc.get("export"):
+                    doc["export"] = {}
+                    db.execute(
+                        "UPDATE generations SET document=? WHERE id=?", (json.dumps(doc), gid)
+                    )
+                    cleared += 1
+        if exports_dir and Path(exports_dir).is_dir():
+            for f in Path(exports_dir).glob("*.json"):
+                f.unlink()
+        return cleared

@@ -54,7 +54,9 @@ def test_populate_from_generations_needs_no_spotify_and_fills_later_rows(tmp_pat
     assert got["generations"] == 1 and got["recordings"] > 0 and got["ids"] > 0
     mbid = next(x["recording_mbid"] for x in doc["tracks"] if not x["locked"])
     assert r.best_id(mbid)["status"] == "unverified" and r.best_id(mbid)["how"] == "labs"
-    again = asyncio.run(generate(FakeData(), request(mode="within", count=6, length_mode="add"), registry=r))
+    again = asyncio.run(
+        generate(FakeData(), request(mode="within", count=6, length_mode="add"), registry=r)
+    )
     assert "registry_ids_filled" in again["snapshot"]
     for x in again["tracks"]:
         x["spotify_id"] = None  # a later generation whose rows came without ids

@@ -63,7 +63,7 @@ class Registry:
             row = db.execute("SELECT * FROM recording WHERE mbid=?", (mbid,)).fetchone()
         if row:
             for key in ("artist_mbids", "isrcs"):
-                row[key] = json.loads(row[key]) if row[key] else []
+                row[key] = json.loads(row[key]) if row[key] is not None else None
         return row
 
     def touch(self, mbids):

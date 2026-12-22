@@ -22,6 +22,18 @@ class Exporter:
                 "Check Spotify, then attach its playlist link to resume safely. "
                 "If no playlist exists, explicitly reset the export attempt."
             )
+        expected = [f"spotify:track:{row['track']['id']}" for row in doc["tracks"]]
+        return await self.write(
+            doc, title, expected, description=f"Playlist Garden · generation {doc['id']}"
+        )
+
+    async def write(self, doc, title, expected, description=None):
+        """Create the private playlist if needed, then append `expected` (uris, in order).
+
+        Re-reads the playlist first on every call (a timeout may mean an earlier append worked),
+        refuses if it was edited elsewhere, and resumes from where it stopped. A description is
+        sent only when given."""
+        state = doc["export"]
         if not state.get("playlist_id"):
             state["status"] = "creating"
             self.store.save(doc)
@@ -32,7 +44,7 @@ class Exporter:
                     json={
                         "name": title,
                         "public": False,
-                        "description": f"Playlist Garden · generation {doc['id']}",
+                        **({"description": description} if description else {}),
                     },
                 )
             except ProviderError as exc:
@@ -50,7 +62,6 @@ class Exporter:
             )
             self.store.save(doc)
         playlist_id = state["playlist_id"]
-        expected = [f"spotify:track:{row['track']['id']}" for row in doc["tracks"]]
         existing = []
         offset = 0
         while True:

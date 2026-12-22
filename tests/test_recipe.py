@@ -145,14 +145,17 @@ def test_html_in_strings_and_forged_export_ids_have_no_effect():
 
 def test_account_and_playlist_identifiers_are_redacted():
     doc = made()
-    doc["export"] = {"status": "created", "playlist_id": "PLAYLISTID", "playlist_url": "u", "user_id": "USERID", "display_name": "DISPLAY", "email": "e@x", "dropped": [{"recording_mbid": "m", "reason": "no-id", "chosen_by": "x"}]}  # fmt: skip
-    assert build_recipe(doc)["export"] is None  # off by default
-    kept = build_recipe(doc, include_export=True)["export"]
-    assert kept["dropped"][0]["reason"] == "no-id"
-    blob = json.dumps(kept)
+    doc["export"] = {"status": "created", "playlist_id": "PLAYLISTID", "playlist_url": "u", "url": "https://x/PLAYLISTID", "user_id": "USERID", "display_name": "DISPLAY", "email": "e@x", "dropped": [{"recording_mbid": "m", "reason": "no-id", "chosen_by": "x"}]}  # fmt: skip
+    default = build_recipe(doc)["export"]
+    assert default["dropped"][0]["reason"] == "no-id"  # the drops and their codes are in the recipe
     for needle in ("PLAYLISTID", "USERID", "DISPLAY", "e@x"):
-        assert needle not in blob
+        assert needle not in json.dumps(default)
+    kept = build_recipe(doc, include_export=True)["export"]
+    assert "PLAYLISTID" in json.dumps(kept)  # playlist ids only on request
+    for needle in ("USERID", "DISPLAY", "e@x"):
+        assert needle not in json.dumps(kept)  # account identifiers: never
     assert not (set(kept) & ACCOUNT_FIELDS)
+    assert build_recipe(made())["export"] in (None, {})  # nothing exported, nothing to say
 
 
 def test_a_recipe_contains_no_token_or_secret_fields():

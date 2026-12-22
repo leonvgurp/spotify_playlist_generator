@@ -194,3 +194,41 @@ def hypothesis(rows, trips, settings):
             "consistent with " + " and ".join(hit) if hit else "consistent with none of the three"
         )
     return {"verdict": text, "trips": checks}
+
+
+def project_groups(rows, trips, settings, planned, now):
+    """A verdict per planned group, from that group's own usage, proof and quota errors.
+
+    Buckets are unknown, so the whole-account verdict (`project`) is returned too; a request
+    plan is gated by the worst of the two. A group that has never been used has proven nothing:
+    its first use is `uncertain`, never `known safe`."""
+    window = settings["window_hours"] * HOUR
+    out = {}
+    for group, units in planned.items():
+        mine = [r for r in rows if r["grp"] == group]
+        mine_trips = [t for t in trips if t["grp"] == group]
+        used = Series(mine).u(now, window)
+        hw, _, approx = high_water(mine, window)
+        ceil = ceiling(mine_trips)
+        working, _ = limits(hw, ceil, settings)
+        reserve = (
+            max(0.0, settings["export_reserve"] - units) if group == "playlists-write" else 0.0
+        )
+        projected = used + units + reserve
+        out[group] = {
+            "planned": units,
+            "used": used,
+            "projected": projected,
+            "high_water": hw,
+            "ceiling": ceil["lower"] if ceil else None,
+            "verdict": verdict(projected, hw, ceil, working),
+            "approximate": approx,
+        }
+    return out
+
+
+ORDER = ["known safe", "probably fits", "uncertain", "likely exceeds", "blocked"]
+
+
+def worst(verdicts):
+    return max(verdicts, key=ORDER.index) if verdicts else "known safe"

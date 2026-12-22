@@ -331,6 +331,16 @@ class Quota:
             out["blocked_until"] = b["until"]
         return out
 
+    def project_by_group(self, units_by_group, now=None):
+        """Per-group verdicts plus the whole-account one; `gate` is the worst of them."""
+        now = self.clock() if now is None else now
+        rows, trips, s = self._all()
+        planned = {g: float(u) for g, u in units_by_group.items() if u}
+        groups = estimate.project_groups(rows, trips, s, planned, now)
+        total = self.project(planned, now)
+        gate = estimate.worst([g["verdict"] for g in groups.values()] + [total["verdict"]])
+        return {"groups": groups, "total": total, "gate": gate}
+
     def forecast(self, now=None):
         now = self.clock() if now is None else now
         rows, _, s = self._all()
