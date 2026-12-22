@@ -87,3 +87,15 @@ Date I checked the retention and training settings of each tool listed above:
 - Live Spotify stage run: 1; units from the quota ledger: {'me': 1.0}
 - Notes: ran GET /me once; ok; ledger matched the plan; compliance-check passed before and after
 - Spotify Content seen in tool output: none
+
+### 2026-12-22 12:51 UTC · 7789c2b · live Spotify stage 2
+- Tool: Claude Code (model named in the commit trailers)
+- Live Spotify stage run: 2; units from the quota ledger: {'tracks': 3.0}
+- Notes: automatic entry by spotify-stage
+- Spotify Content seen in tool output: none
+
+### 2026-12-22 12:51 UTC · 7789c2b · stage 2 report
+- Tool: Claude Code (model named in the commit trailers)
+- Live Spotify stage run: 2; units from the quota ledger: {'tracks': 3.0}
+- Notes: ran GET /tracks with three ids once; all three returned; ledger matched the plan; compliance-check passed
+- Spotify Content seen in tool output: none
