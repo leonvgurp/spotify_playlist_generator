@@ -119,6 +119,7 @@ async def _rank_and_pick(request, walk, picker, data, offline, funnel, allowed=N
     if not params.exclude_near and params.own_songs == "limited":
         group_cap = (roots, math.ceil(add / 3))  # seed artists: about a third of the slots
     exclude = _locked_keys(locked)
+    picker.locked = set(exclude)
     slots = rank_slots(
         rel,
         tag_vecs,

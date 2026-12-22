@@ -125,6 +125,34 @@ def order_options(rows, listens_first):
     return sorted(rows, key=key)
 
 
+def key_of(pick):
+    return normalized(pick.artist) + "|" + title_key(pick.title)
+
+
+def blocked(option, used):
+    """An option may not appear if its recording or its artist|title key is already used or locked."""
+    return option.recording_mbid in used or key_of(option) in used
+
+
+def reassign(chosen, cache, locked):
+    """After listens re-rank an artist's options, give each of its rows the next option that is
+    neither a locked input nor taken by another row (a blocked option is skipped, not the row)."""
+    taken = set(locked)
+    pointer: Counter = Counter()
+    out = []
+    for pick, score in chosen:
+        options = cache.get(pick.artist_mbid, [])
+        found = None
+        for n in range(pointer[pick.artist_mbid], len(options)):
+            if not blocked(options[n], taken):
+                found, pointer[pick.artist_mbid] = options[n], n + 1
+                break
+        final = found.model_copy(deep=True) if found else pick
+        taken.update({final.recording_mbid, key_of(final)})
+        out.append((final, score))
+    return out
+
+
 class RecordingPicker:
     def __init__(
         self,
@@ -140,6 +168,7 @@ class RecordingPicker:
         self.popularity = popularity  # optional ListenBrainzPopularity
         self.source = source  # "listenbrainz" makes listens the candidate source (experiment)
         self.cache: dict[str, list[PickRow]] = {}
+        self.locked: set = set()  # locked inputs: recording MBIDs and artist|title keys
 
     def _lb_rows(self, artist, mbid, rows):
         """ListenBrainz rows -> PickRows, excluding live/remix-looking titles and live releases."""
@@ -234,23 +263,7 @@ class RecordingPicker:
             items.append((names[mbid], mbid, rows, self.cache.get(mbid, [])))
         if items:
             self.cache.update(await self.merge_many(items))
-        used = {p.recording_mbid for p, _ in chosen}
-        taken, out = Counter(), []
-        for pick, score in chosen:
-            options = self.cache.get(pick.artist_mbid, [])
-            k = taken[pick.artist_mbid]
-            taken[pick.artist_mbid] += 1
-            better = options[k].model_copy(deep=True) if k < len(options) else None
-            if better and better.recording_mbid != pick.recording_mbid:
-                if better.recording_mbid in used:
-                    out.append((pick, score))
-                    continue
-                used.discard(pick.recording_mbid)
-                used.add(better.recording_mbid)
-                out.append((better, score))
-            else:
-                out.append((better or pick, score))
-        return out
+        return reassign(chosen, self.cache, self.locked)
 
     async def match_singles(self, need_singles, windows):
         """Map MusicBrainz singles to recording MBIDs: {artist: [(group, recording mbid, name)]}.
@@ -390,15 +403,15 @@ class RecordingPicker:
                 if len(chosen) >= target:
                     break
                 options = self.cache.get(artist, [])
-                if k >= len(options):
+                # The artist's next option that is not a locked input and not already chosen: a
+                # duplicate advances to the following option instead of losing the slot.
+                pick = next((o for o in options if not blocked(o, used)), None)
+                if pick is None:
                     if options:
                         self.funnel.dropped["slot:no_further_pick"] += 1
                     continue
-                pick = options[k].model_copy(deep=True)
-                tk = normalized(pick.artist) + "|" + title_key(pick.title)
-                if pick.recording_mbid in used or tk in used:
-                    self.funnel.dropped["duplicate_or_locked"] += 1
-                    continue
+                pick = pick.model_copy(deep=True)
+                tk = key_of(pick)
                 used.update({pick.recording_mbid, tk})
                 chosen.append((pick, score))
         return chosen
