@@ -37,11 +37,21 @@ class ReviewFiles:
         now = time.time()
         return [(f.stem, f.stat().st_size, (now - f.stat().st_mtime) / 3600) for f in self.files()]
 
+    def resolve(self, name):
+        """An exact name, or a prefix that matches exactly one file ('audit' for 'audit-round-1')."""
+        names = [f.stem for f in self.files()]
+        if name in names:
+            return name
+        starts = [n for n in names if n.startswith(name)]
+        if len(starts) == 1:
+            return starts[0]
+        raise FileNotFoundError(
+            f"No review file called '{name}'" + (f" (several start with it: {', '.join(starts)})" if starts else "")
+            + f". Available: {', '.join(names) or 'none'}."
+        )  # fmt: skip
+
     def show(self, name):
-        path = self.dir / f"{name}.enc"
-        if not path.exists():
-            raise FileNotFoundError(name)
-        return self.vault.decrypt(path.read_text())
+        return self.vault.decrypt((self.dir / f"{self.resolve(name)}.enc").read_text())
 
     def purge(self, everything=False):
         """Delete files past the TTL (or all). Returns how many."""
@@ -86,7 +96,11 @@ def main(argv=None):
         if not sys.stdout.isatty():
             print("Refused: review files are shown only on an interactive terminal (stdout is not one). Run this yourself in a terminal.", file=sys.stderr)  # fmt: skip
             return 2
-        print(files.show(args.name))
+        try:
+            print(files.show(args.name))
+        except FileNotFoundError as exc:
+            print(exc, file=sys.stderr)
+            return 1
     else:
         print(f"deleted {files.purge(args.all)} file(s)")
     return 0

@@ -318,3 +318,21 @@ def test_a_search_resolved_id_never_appears_in_a_generation_or_its_recipe(tmp_pa
     assert store.export_record("gen1")["rows"][0]["spotify_id"] == sid(
         1
     )  # the encrypted record has them
+
+
+def test_show_accepts_a_unique_prefix_and_explains_a_wrong_name(tmp_path, monkeypatch, capsys):
+    v = vault(tmp_path)
+    files = ReviewFiles(tmp_path, v, 48)
+    files.write("audit-round-1", "LABELS")
+    files.write("stage-3", "MORE")
+    assert files.resolve("audit") == "audit-round-1" and files.show("audit") == "LABELS"
+    files.write("audit-round-2", "LABELS2")
+    with pytest.raises(FileNotFoundError, match="several start with it"):
+        files.resolve("audit")
+    with pytest.raises(FileNotFoundError, match="Available: audit-round-1, audit-round-2, stage-3"):
+        files.resolve("nope")
+    s = Settings(data_dir=tmp_path, key_file=v.path)
+    monkeypatch.setattr(Settings, "load", classmethod(lambda cls: s))
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True, raising=False)
+    assert review.main(["show", "nope"]) == 1  # a message, not a traceback
+    assert "Available:" in capsys.readouterr().err
