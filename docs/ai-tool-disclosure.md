@@ -105,3 +105,13 @@ Date I checked the retention and training settings of each tool listed above:
 - Live Spotify stage run: audit; units from the quota ledger: {'tracks': 100.0}
 - Notes: round 1 of the ID audit: two requests of 50 ids; aggregates only were printed; the labelled report is in an encrypted review file; compliance-check passed
 - Spotify Content seen in tool output: none
+
+### 2026-12-22 14:36 UTC · 0e7f8f3 · Owner pasted audit round 1 labelled review (about 26 Spotify title/artist/duration rows) into the Claude chat assistant
+- Tool: Claude Code (model named in the commit trailers)
+- Notes: Incident; no further pasting; chat deletion decision pending
+- Spotify Content seen in tool output: none
+
+### 2026-12-22 14:37 UTC · 0e7f8f3 · INCIDENT · labelled audit report text reached the tool's context
+- Tool: Claude Code (model named in the commit trailers)
+- Notes: the owner's editor selection (an unsaved buffer holding the decrypted audit round 1 report) was attached to a chat message, so the tool received Spotify catalogue labels (titles, artist names, durations) for about 26 cases. No live command printed it; it arrived through the editor. The content is not repeated or used. Actions: this entry; the owner is asked to discard the unsaved buffer and not to select review output while the tool is attached; the tool cannot delete its own context, so the exposure stands for this session
+- Spotify Content seen in tool output: about 26 audit-report cases with Spotify titles, artist names and durations, via an editor selection (owner-pasted, not from a command)
