@@ -128,7 +128,8 @@ def test_rejected_token_falls_back_stops_further_calls_and_notes_once(status):
     assert not contains(json.dumps(pop.notes), FAKE)
 
 
-def test_rate_limit_stops_the_run_and_remembers_retry_after():
+def test_rate_limit_stops_the_run_and_remembers_retry_after(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
     calls = []
 
     def handler(request):
@@ -140,7 +141,7 @@ def test_rate_limit_stops_the_run_and_remembers_retry_after():
         return pop, await pop.top_recordings("a"), await pop.top_recordings("b")
 
     pop, a, b = run(go())
-    assert a is None and b is None and len(calls) == 1
+    assert a is None and b is None and len(calls) == 2  # the one paced retry, then the run stops
     assert 100 < pop.blocked_until - time.time() <= 120 and not pop.enabled
     assert any("rate limit" in n for n in pop.notes)
 
@@ -410,10 +411,10 @@ def test_no_notice_when_few_lookups_fall_back():
     picker = RecordingPicker(FakeData(), Funnel(), popularity=pop)
     chosen = [
         (pick(f"T{i}", "single").model_copy(update={"artist_mbid": m}), 1.0)
-        for i, m in enumerate(["a", "b", "c", "bad"])
+        for i, m in enumerate(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "bad"])
     ]
     run(picker.refine(chosen))
-    assert pop.reasons["http_502"] == 1 and not pop.notes
+    assert pop.reasons["http_502"] == 1 and not pop.notes  # 1 of 12 is under 10%
 
 
 def test_popularity_and_the_other_listenbrainz_calls_share_one_pace():
@@ -442,3 +443,94 @@ def test_a_200_that_is_not_json_is_recorded_with_its_shape_and_never_the_token()
         and event["bytes"] > 10
     )
     assert "busy" in event["body_head"] and not contains(json.dumps(pop.events), FAKE)
+
+
+async def no_sleep(_):
+    return None
+
+
+def test_a_429_pauses_the_shared_pace_and_the_one_retry_can_succeed(monkeypatch):
+    from playlist_garden.lbapi import LBApi
+
+    slept = []
+
+    async def record(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+    state = {"n": 0}
+
+    def handler(request):
+        state["n"] += 1
+        if state["n"] == 1:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "9, 2", "content-type": "text/html"},
+                text="<html>slow down</html>",
+            )
+        return httpx.Response(200, json=REAL_RESPONSE)
+
+    api = LBApi(client_with(ok))
+    pop = ListenBrainzPopularity(client_with(handler), FAKE, pacer=api)
+    rows = run(pop.top_recordings(ARTIST))
+    assert rows and state["n"] == 2 and not pop.stopped and pop.enabled
+    assert any(abs(s - 9) < 1 for s in slept)  # the first Retry-After value, within 5-15 s
+    kinds = [e["reason"] for e in pop.events]
+    assert kinds == ["http_429", "retry_ok"] and pop.events[0]["retry_after"] == "9, 2"
+    assert pop.events[1]["retried_after_s"] == 9.0
+    assert api._pause_until > 0  # the shared pace was held for the other ListenBrainz calls
+    assert not contains(json.dumps(pop.events), FAKE)
+
+
+def test_pause_is_at_least_five_and_at_most_fifteen_seconds(monkeypatch):
+    slept = []
+
+    async def record(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+    for header, low, high in (("1", 4.5, 5.5), ("120", 14.5, 15.5)):
+        slept.clear()
+        state = {"n": 0}
+
+        def handler(request, state=state, header=header):
+            state["n"] += 1
+            return (
+                httpx.Response(429, headers={"Retry-After": header})
+                if state["n"] == 1
+                else ok(request)
+            )
+
+        run(pop_for(handler).top_recordings(ARTIST))
+        assert any(low <= s <= high for s in slept), (header, slept)
+
+
+def test_a_200_with_a_page_instead_of_json_is_retried_once_then_falls_back(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    state = {"n": 0}
+
+    def handler(request):
+        state["n"] += 1
+        return httpx.Response(200, text="<html>busy</html>", headers={"content-type": "text/html"})
+
+    pop = pop_for(handler)
+    assert run(pop.top_recordings(ARTIST)) is None
+    assert state["n"] == 2 and pop.fallbacks == 1 and pop.enabled  # no run-wide stop for a page
+    ev = pop.events
+    assert [e["reason"] for e in ev] == ["bad_response", "bad_response"]
+    assert ev[0]["content_type"] == "text/html" and ev[0]["bytes"] > 0 and ev[1]["is_retry"]
+
+
+def test_three_fallbacks_trigger_the_notice_even_in_a_big_run(monkeypatch):
+    def handler(request):
+        return httpx.Response(502) if request.url.path.split("/")[-1] in ("x1", "x2", "x3") else httpx.Response(200, json=REAL_RESPONSE)  # fmt: skip
+
+    pop = pop_for(handler)
+    picker = RecordingPicker(FakeData(), Funnel(), popularity=pop)
+    ids = [f"ok{i}" for i in range(40)] + ["x1", "x2", "x3"]
+    chosen = [
+        (pick(f"T{i}", "single").model_copy(update={"artist_mbid": m}), 1.0)
+        for i, m in enumerate(ids)
+    ]
+    run(picker.refine(chosen))
+    assert any("3 of 43" in n for n in pop.notes)  # 7%, but three artists fell back

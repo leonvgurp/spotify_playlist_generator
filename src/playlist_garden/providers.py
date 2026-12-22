@@ -184,7 +184,10 @@ class Spotify:
         # Every request goes through this ledger (data/quota.sqlite3, next to the store). The
         # quota meter owns the block state; an old `spotify_block` store record is adopted once.
         self.quota = quota or Quota.open(store.path.parent)
-        self.quota.import_legacy_block(store.get("spotify_block"))
+        legacy = store.get("spotify_block")
+        if legacy is not None:
+            self.quota.import_legacy_block(legacy)
+            store.delete("spotify_block")  # adopted; the ledger is now the only home of the block
 
     def authorization_url(self):
         if not self.settings.spotify_client_id:
@@ -287,10 +290,6 @@ class Spotify:
                 kind = "quota" if isinstance(exc, ProviderQuotaExceeded) else "rate"
                 until = time.time() + exc.retry_after
                 self.quota.set_block(until, kind, exc.reason)
-                # Mirrored for the status display only; the ledger is the source of truth.
-                self.store.put(
-                    "spotify_block", {"until": until, "kind": kind, "reason": exc.reason}
-                )
                 raise
             except ProviderHTTPError as exc:
                 if exc.status != 401 or attempt:

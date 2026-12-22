@@ -54,6 +54,10 @@ class LBApi:
                 await asyncio.sleep(wait)
             self._next = time.monotonic() + MIN_INTERVAL
 
+    def pause(self, seconds):
+        """Hold every ListenBrainz request for `seconds` (the one shared pace)."""
+        self._pause_until = max(self._pause_until, time.monotonic() + seconds)
+
     def _read_limits(self, response):
         try:
             remaining = int(response.headers.get("x-ratelimit-remaining", "99"))

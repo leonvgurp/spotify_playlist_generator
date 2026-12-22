@@ -127,15 +127,12 @@ def create_app(settings=None):
             )
 
     def spotify_block():
-        """When Spotify will be reachable again, if a 429 blocked it. No credentials involved."""
+        """When Spotify will be reachable again, if a 429 blocked it: read from the quota ledger
+        only. No credentials involved."""
         block = app.state.quota.block()
-        legacy = app.state.store.get("spotify_block") or {}  # mirrored; may be set by older code
-        until = max(block["until"] if block else 0, legacy.get("until", 0))
-        remaining = until - time.time()
-        if remaining <= 0:
+        if not block:
             return None
-        kind = (block or legacy).get("kind", "")
-        return {"until": until, "kind": kind, "seconds": int(remaining)}
+        return {"until": block["until"], "kind": block["kind"], "seconds": int(block["remaining"])}
 
     def open_data(interactive=False):
         """interactive: a person is waiting, so fail after two short tries with a clear message

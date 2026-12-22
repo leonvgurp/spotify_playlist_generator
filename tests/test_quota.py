@@ -291,7 +291,7 @@ def test_quota_429_is_not_retried_is_recorded_and_the_next_call_never_leaves(tmp
 
     s = asyncio.run(go())
     assert len(hits) == 1 and len(s.quota.rows()) == 1 and len(s.quota.trips()) == 1
-    assert s.quota.block()["kind"] == "quota" and store.get("spotify_block")["kind"] == "quota"
+    assert s.quota.block()["kind"] == "quota" and store.get("spotify_block") is None
 
 
 def test_plain_429_keeps_its_retries_and_records_the_request_rate_before_it(tmp_path, monkeypatch):
@@ -415,3 +415,29 @@ def test_demo_data_lands_only_in_the_directory_it_is_given(tmp_path):
     assert Path(q.path).parent == tmp_path / "demo"
     digest = hashlib.sha256(Path(q.path).read_bytes()).hexdigest()
     assert digest  # written, and nowhere else
+
+
+def test_an_expired_block_shows_ok_and_does_not_refuse_and_the_incident_stays_a_trip(tmp_path):
+    q = Quota.open(tmp_path / "e", clock=lambda: NOW)
+    q.record("GET", "/search", status=200, now=NOW - 5 * H)
+    q.record(
+        "GET", "/search", status=429, reason="QUOTA_EXCEEDED", retry_after=3600, now=NOW - 4 * H
+    )
+    assert q.block(now=NOW - 3.5 * H) is not None  # blocked while it lasts
+    assert q.block(now=NOW) is None  # an hour later it is over
+    q.guard("GET", "/search", now=NOW)  # does not refuse
+    state = q.state(now=NOW)
+    assert state["block"] is None and len(state["trips"]) == 1 and state["ceiling"]["lower"] == 1
+    # an expired legacy record is not adopted as a block either
+    assert (
+        q.import_legacy_block({"until": NOW - 10, "kind": "quota"}) is False and q.block() is None
+    )
+
+
+def test_legacy_spotify_block_is_adopted_once_and_removed_from_the_store(tmp_path):
+    import time
+
+    store = Store(tmp_path)
+    store.put("spotify_block", {"until": time.time() + 600, "kind": "quota", "reason": "x"})
+    s = Spotify(Settings(spotify_client_id="x"), store, httpx.AsyncClient())
+    assert s.quota.block()["kind"] == "quota" and store.get("spotify_block") is None
