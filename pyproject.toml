@@ -33,6 +33,7 @@ quota = "python -m playlist_garden.quota"
 replay = "python -m playlist_garden.replay"
 registry = "python -m playlist_garden.registry"
 export = "python -m playlist_garden.spotify_export"
+spotify-stage = "python -m playlist_garden.spotify_stage"
 quota-demo = "python scripts/quota_demo.py"
 
 [tool.ruff]

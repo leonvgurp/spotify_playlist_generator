@@ -473,19 +473,20 @@ async def cli(args):
             return 4
         finally:
             os.environ.pop("ALLOW_LIVE_SPOTIFY", None)
-        print_summary(state, service)
+        print_summary(state, service, args.show_labels)
         print("Result saved to", write_result(settings.data_dir, doc))
     return 0
 
 
-def print_summary(state, service):
+def print_summary(state, service, show_labels=False):
     s = state["summary"]
     print(f"\nPlaylist: {s['playlist_url']}")
     print(f"rows {s['rows']}; resolved by {s['resolved_by']}; searched {s['searched']}; dropped {s['dropped']}; refilled {s['refilled']}; substituted {s['substituted']}")  # fmt: skip
     print("units by group:", s["units_by_group"])
     for r in s["search_resolved"]:
-        labels = getattr(service, "labels", {}).get(r["mbid"], {})
-        print(f"  search-resolved rank {r['rank']}: {r['chosen_by']} / {r['status']} / {r['passed']} passed {r['flags']}  MB: {labels.get('musicbrainz', '')} | Spotify: {labels.get('spotify', '')}")  # fmt: skip
+        labels = getattr(service, "labels", {}).get(r["mbid"], {}) if show_labels else {}
+        shown = f"  MB: {labels.get('musicbrainz', '')} | Spotify: {labels.get('spotify', '')}" if labels else ""  # fmt: skip
+        print(f"  search-resolved rank {r['rank']}: {r['chosen_by']} / {r['status']} / {r['passed']} passed {r['flags']}{shown}")  # fmt: skip
     for d in state.get("dropped", []):
         print(f"  dropped rank {d['rank']}: {d['reason']}")
 
@@ -501,6 +502,7 @@ def main(argv=None):
     ap.add_argument("--verify", choices=VERIFY, default="all")
     ap.add_argument("--reserves", default="")
     ap.add_argument("--no-refill", action="store_true")
+    ap.add_argument("--show-labels", action="store_true", help="print Spotify titles for search-resolved rows (run this yourself: see README)")  # fmt: skip
     return asyncio.run(cli(ap.parse_args(argv)))
 
 

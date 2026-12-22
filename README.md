@@ -77,6 +77,47 @@ The preview shows the **saved** title and settings. **Apply settings to saved da
 
 **What "supported by" means.** Every pick has `seed_shares`: each seed's share of that artist's score, adding up to 1. A pick is *supported by* the seeds with a share of at least 10% (and always its best supporter), and *by the sources* behind those shares (`similarity`, `lb-radio`, `recording-neighbours`, `tag-radio`, `mb-tags`; `seed artist` for a seed's own song). All of these sources are built from the same ListenBrainz listener population, so agreement between them shows consistency across algorithms, not independent confirmation. The per-seed contribution table (in the saved JSON, and printed by `scripts/eval_generation.py`) lists, for each seed, the picks it supports, the picks where it is the best supporter, and the data it had.
 
+## Reproducibility: the recipe and replay
+
+**Download JSON** now gives a *recipe*: one versioned file (`schema/generation.schema.json`) with the request (every setting and the random seed), what was fetched (enough for an offline re-score), the result, which code made it (version, git commit, whether the tree was dirty), and sha256 checksums. It never contains a token. The `export` section keeps dropped rows and their reason codes, but playlist ids and links only with `?include_export=1`, and account identifiers never.
+
+```sh
+pixi run replay recipe.json --mode offline            # re-score from the saved snapshot; must match exactly
+pixi run replay recipe.json --mode fresh --repeat 2   # re-run against live MusicBrainz and ListenBrainz
+```
+
+Offline replay with the same code reproduces the saved result exactly (also across `PYTHONHASHSEED` values; a test checks this). If the code differs it says so and shows the differences. Fresh replay reports overlap at N of the selected recordings, artist overlap, Kendall tau on shared rows, rows added and removed (with their sources), and support changes; `--repeat 2` runs twice so data drift and lb-radio's random sampling can be told apart. Files are untrusted input: 20 MB cap, schema validation, unknown versions rejected, checksum mismatches refused unless `--allow-checksum-mismatch`, and nothing in a file is executed or used as a path. The `export` section is ignored on replay and never imported into the registry.
+
+A developer page at `/dev/replay` (set `PLAYLIST_DEV=1` in `.env`; not linked from the main page) uploads a recipe, shows schema and checksum status, runs either replay, and lists saved generations with "Download recipe".
+
+## Export to Spotify (phase 1: command line)
+
+Generation never touches Spotify and works with no Spotify configuration. Exporting is a second step, and **Spotify is used only to identify which track id is which for songs that MusicBrainz and ListenBrainz already chose, and to receive the playlist.** It never decides which songs are in a playlist or how they rank: Spotify's search order, popularity, followers and play counts are not used for selection, ranking or tie-breaking (a test shuffles the candidates and expects the same pick).
+
+**Requirements.** The app owner needs Spotify Premium. The account you connect must be the app owner or be added under **Settings → User Management** in the developer dashboard (the Personal tier allows the owner plus up to five users). Spotify limits requests with an undocumented quota; see `/quota` and [the meter]. Connect through the app's **Connect Spotify** button; the export commands check for the login, for an active block, and for the meter's verdict, and refuse otherwise.
+
+```sh
+pixi run export <generation_id> --dry-run            # no HTTP at all: what has ids, what needs a search, units, verdicts
+pixi run export <generation_id> --confirm [--yes] [--force] [--verify all|exceptions|off] \
+      [--reserves "12:<reserve recording mbid>,15:<mbid>"] [--no-refill]
+```
+
+**Assigning ids, cheapest first.** (a) a known id: the registry, the row's own id from labs or MusicBrainz, a link you gave; (b) otherwise the best Spotify candidate for the *canonical* recording; (c) if nothing passes, the song is dropped from the export with a reason code, its slot is refilled from the next reserve that has an id (flagged `refill`, unless `--no-refill`), the registry marks the recording `missing` for about 14 days, and the generation and recipe are untouched. If more than 20% of rows need a substitute, the run stops and asks (`--yes` to continue).
+
+**A canonical-form pick.** The search uses the artist and title MusicBrainz gives for the canonical recording. A candidate *passes* if its artist credit contains the artist and (its ISRC is one of MusicBrainz's ISRCs for the recording, or its title matches and its length is within 3 s). Among those that pass the order is: version class (remaster, studio, live, other; live or other only when nothing better passes or the recording is itself live, and then flagged), ISRC-confirmed before metadata-confirmed, smaller length difference, non-compilation before compilation, earlier release date, then the Spotify id. The deciding rule is saved as `chosen_by`, with how many candidates passed and the confirmation level (`confirmed-isrc` or `confirmed-metadata`). Only ids and codes are stored; titles and lengths come from MusicBrainz.
+
+**Verification** (default `all` until the audit is reviewed): ids that were *supplied* (by labs, MusicBrainz or the registry) are looked up with `GET /tracks?ids=` in batches of 50 (one unit per id) and judged against MusicBrainz; a failing row is replaced by a verified reserve. All resolving and verifying finishes before anything is written. The playlist is private, named exactly as the title, with no description, items in generated order, reserves not added. A quota stop keeps the state and a later run resumes without repeating resolved work.
+
+**Quota gating** is per group: `known safe` and `probably fits` proceed, `uncertain` needs `--yes`, `likely exceeds` needs `--force`, and an active block is always refused.
+
+**Staged live checks** (`pixi run spotify-stage 1|2|3|4|5 [--plan]`, `audit`): 1 `GET /me` (ok or status only), 2 `GET /tracks` with 3 ids, 3 three searches that need a canonical-form pick, 4 a private 3-track test playlist named "Playlist Garden test (safe to delete)", 5 the full export of a generation you name. Each prints a plan and units with `--plan`, runs only with a login, no block and a meter verdict other than `likely exceeds`, and stops on any 429, 401, 403, 5xx or ledger mismatch.
+
+**Terms and policy notes.** Spotify's Developer Terms and Policy ask for: no persistent databases or compilations of Spotify content and no indefinite storage (we keep only ids and outcome codes, and `missing` verdicts expire); deleting a user's personal data within five days of disconnecting (**Disconnect** removes the token, the account's playlist ids and links, and saved export results at once); attribution and a link back to Spotify wherever Spotify metadata is shown (the planned UI links to the playlist and labels Spotify-supplied details); no analysis of Spotify content, no ML training, and no mixing Spotify content into other services. The Terms also bar putting Spotify Content into AI development tools, so the commands print Spotify titles only with `--show-labels`, which you should run yourself.
+
+### ID mapping audit
+
+*To be filled in after review.* `scripts/spotify_id_audit.py` samples recordings (about 50 from saved generations plus about 150 from a wider frame of about 25 artists, stratified by ListenBrainz popularity band and id source), asks Spotify for each id in batches of 50, and judges it against MusicBrainz (confirmed by ISRC, confirmed by metadata, different version, same artist but different song, different artist, not found, unplayable, relinked). There is no automatic pass or fail rule; the script is one-off and safe to delete after use.
+
 ## Considerations and technical details
 
 ### Results and reproducibility

@@ -599,7 +599,7 @@ packages:
 - pypi: ./
   name: playlist-garden
   version: 0.1.0
-  sha256: 9b0c29ceb80f4c5901822e2c8e5a4655b3392ed6b1d1b070040fdab428c07065
+  sha256: b858b9fd8970832d36f3c1c3eb1159851ae136cc9968965253b6b44fbe914b1b
   requires_dist:
   - fastapi>=0.115,<1
   - uvicorn>=0.32,<1
