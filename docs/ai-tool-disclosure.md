@@ -50,3 +50,23 @@ Date I checked the retention and training settings of each tool listed above:
 ## Entries
 
 <!-- Append-only. `pixi run ai-log` adds entries below this line. Do not edit earlier entries. -->
+
+### 2026-12-22 10:09 UTC · 5420aa9 · compliance rules took effect
+- Tool: Claude Code (model named in the commit trailers)
+- Notes: output rules, encryption at rest, expiry of Spotify-derived data, review files, compliance-check and this disclosure log apply from this entry onward
+- Spotify Content seen in tool output: none
+
+### 2026-12-22 10:09 UTC · 5420aa9 · Task A fixes and Task B compliance foundation
+- Tool: Claude Code (model named in the commit trailers)
+- Notes: locked-input fix, paced ListenBrainz retry, meter fixes, encryption, registry expiry, review files, compliance-check, purge inventory, audit rounds and stage commands; all Spotify behaviour tested against hand-written mocks only; no live Spotify call was made
+- Spotify Content seen in tool output: none
+
+### 2026-12-22 10:09 UTC · 5420aa9 · INCIDENT · benchmark and bake-off scripts on 16-17 Dec 2026
+- Tool: Claude Code (model named in the commit trailers)
+- Notes: recorded after the two entries above (the first attempt to write it failed on shell quoting); written truthfully from the tool's own knowledge
+- Spotify Content seen in tool output: the Spotify-calling benchmark and bake-off scripts run by the AI tool during 16-17 December 2026 printed Spotify search results (titles, durations, ISRCs and ids) into the tool's output, before Terms IV.4 was known. No Spotify Content is repeated here. Measures: those scripts no longer print such fields; the artifacts they wrote are inventoried and are to be purged on the owner's decision
+
+### 2026-12-22 10:10 UTC · 5420aa9 · correction to the incident entry above
+- Tool: Claude Code (model named in the commit trailers)
+- Notes: the entry above said the scripts no longer print such fields. That was not yet true: popularity_bakeoff.py still printed Spotify-derived lines. Both Spotify-calling legacy scripts (benchmark_walk.py and popularity_bakeoff.py) were removed from the working tree today; they remain in git history, and nothing in the repository now calls the Spotify API except the metered provider, the export pipeline and the audit and stage commands, which print codes only
+- Spotify Content seen in tool output: none
