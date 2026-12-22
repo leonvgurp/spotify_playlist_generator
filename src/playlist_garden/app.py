@@ -39,7 +39,7 @@ from .open_data import DiskCache, OpenData, RateLimiter
 from .popularity import ListenBrainzPopularity
 from .providers import LastFM, ProviderError, Spotify, artist_from, track_from
 from .quota import GROUPS
-from .recipe import MAX_BYTES, RecipeError, build_recipe, load_recipe
+from .recipe import MAX_BYTES, RecipeError, app_info, build_recipe, clean_for_import, load_recipe
 from .recommendations import ShortageError, document, select
 from .registry import Registry
 from .replay import compare as replay_compare
@@ -325,6 +325,17 @@ def create_app(settings=None):
             )
         return app.state.jobs[job_id]
 
+    async def read_limited(request):
+        """The request body, refusing anything over the recipe size cap (20 MB)."""
+        if int(request.headers.get("content-length", "0") or 0) > MAX_BYTES:
+            raise HTTPException(413, "The file is larger than 20 MB.")
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_BYTES:
+                raise HTTPException(413, "The file is larger than 20 MB.")
+        return raw
+
     # ---- developer page: replay a recipe (exists only with PLAYLIST_DEV=1) -------------------
     def dev_only():
         if not settings.dev:
@@ -345,13 +356,7 @@ def create_app(settings=None):
     @app.post("/api/dev/replay/upload")
     async def dev_upload(request: Request, allow_checksum_mismatch: int = 0):
         dev_only()
-        if int(request.headers.get("content-length", "0") or 0) > MAX_BYTES:
-            raise HTTPException(413, "The file is larger than 20 MB.")
-        raw = b""
-        async for chunk in request.stream():
-            raw += chunk
-            if len(raw) > MAX_BYTES:
-                raise HTTPException(413, "The file is larger than 20 MB.")
+        raw = await read_limited(request)
         try:
             recipe, warnings = load_recipe(raw, bool(allow_checksum_mismatch))
         except RecipeError as exc:
@@ -406,6 +411,125 @@ def create_app(settings=None):
         doc = get_doc(generation_id)
         saved = [r.model_dump() for r in recipe.result.rows]
         return replay_compare(saved, replay_rows(doc))
+
+    # ---- recipe import (main UI): untrusted file -> summary -> load offline, or re-run fresh ----
+    def imports():
+        return app.state.__dict__.setdefault("imports", {})
+
+    def stored_import(token):
+        item = imports().get(token)
+        if item is None:
+            raise HTTPException(404, "Choose the recipe file again.")
+        return item
+
+    def import_gates(item, payload):
+        """Checksum mismatch needs an explicit tick; an existing generation id needs keep-both."""
+        if item["warnings"] and payload.get("accept_mismatch") is not True:
+            raise HTTPException(409, "The checksums do not match. Tick the box to continue anyway.")
+        original = item["recipe"].generation_id
+        if original:
+            try:
+                app.state.store.generation(original)
+            except KeyError:
+                return
+            if payload.get("keep_both") is not True:
+                raise HTTPException(409, "A generation with this id already exists here. Tick 'keep both' to import a separate copy.")  # fmt: skip
+
+    @app.post("/api/open/import")
+    async def import_upload(request: Request):
+        raw = await read_limited(request)
+        try:
+            recipe, warnings = load_recipe(raw, True)  # a mismatch is reported, never silent
+        except RecipeError as exc:
+            raise HTTPException(422, str(exc)) from None
+        had_export = bool(recipe.export)
+        recipe = clean_for_import(recipe)  # no Spotify ids, no export section, no lineage
+        store = imports()
+        if len(store) >= 5:
+            store.pop(next(iter(store)))
+        token = secrets.token_urlsafe(12)
+        store[token] = {"recipe": recipe, "warnings": warnings}
+        rows = recipe.result.rows
+        exists = False
+        if recipe.generation_id:
+            try:
+                app.state.store.generation(recipe.generation_id)
+                exists = True
+            except KeyError:
+                pass
+        here = app_info()
+        return {
+            "token": token,
+            "summary": {
+                "title": recipe.request.title,
+                "mode": recipe.request.mode,
+                "seeds": [s.name for s in recipe.request.seeds],
+                "created_at": recipe.created_at,
+                "app_version": recipe.app.version,
+                "git_commit": recipe.app.git_commit[:10],
+                "same_version": recipe.app.version == here.version and recipe.app.git_commit == here.git_commit,  # fmt: skip
+                "selected": sum(1 for r in rows if not r.reserve),
+                "locked": sum(1 for r in rows if r.locked),
+                "reserves": sum(1 for r in rows if r.reserve),
+                "edits": len(recipe.edits),
+                "checksums_ok": not warnings,
+                "checksum_warnings": warnings,
+                "export_section_ignored": had_export,
+                "duplicate_exists": exists,
+            },
+        }
+
+    @app.post("/api/open/import/{token}/load")
+    async def import_load(token: str, payload: dict):
+        """(a) Load as a saved generation: re-score from the snapshot, no network. A new id is
+        always used, so nothing existing is overwritten; `imported_from` keeps the original id."""
+        item = stored_import(token)
+        import_gates(item, payload)
+        recipe = item["recipe"]
+        report = await replay_offline(recipe)
+        doc = report.pop("document")
+        doc["imported_from"] = recipe.generation_id or "unknown"
+        doc["export"] = {}
+        doc.pop("id", None)
+        app.state.store.save(doc)
+        here = app_info()
+        same = recipe.app.version == here.version and recipe.app.git_commit == here.git_commit
+        return {
+            "generation_id": doc["id"],
+            "identical": report["identical"],
+            "same_version": same,
+            "differences": len(report["differences"]),
+            "changed_rows": [
+                {"position": d["position"], "was": (d["saved"] or {}).get("title"), "now": (d["now"] or {}).get("title")}  # fmt: skip
+                for d in report["differences"][:10]
+            ],
+            "manual_edits": report["manual_edits"],
+        }
+
+    @app.post("/api/open/import/{token}/fresh", status_code=202)
+    async def import_fresh(token: str, payload: dict):
+        """(b) Re-run with fresh MusicBrainz and ListenBrainz data (never Spotify)."""
+        item = stored_import(token)
+        import_gates(item, payload)
+        recipe = item["recipe"]
+        return start_job(recipe.request, imported_from=recipe.generation_id or "unknown")
+
+    @app.get("/api/open/import/{token}/compare/{generation_id}")
+    async def import_compare(token: str, generation_id: str):
+        """A short comparison: overlap, rows added and removed. (The detailed report is on
+        /dev/replay.)"""
+        recipe = stored_import(token)["recipe"]
+        doc = get_doc(generation_id)
+        c = replay_compare([r.model_dump() for r in recipe.result.rows], replay_rows(doc))
+        label = lambda r: f"{r['artist']} - {r['title']}"  # noqa: E731
+        return {
+            "n": c["n"],
+            "overlap_at_n": c["overlap_at_n"],
+            "added": len(c["added"]),
+            "removed": len(c["removed"]),
+            "added_labels": [label(r) for r in c["added"][:10]],
+            "removed_labels": [label(r) for r in c["removed"][:10]],
+        }
 
     # ---- Spotify quota meter (reads our own ledger; never calls Spotify) ------------------------
     @app.get("/quota", response_class=HTMLResponse)
@@ -484,7 +608,7 @@ def create_app(settings=None):
             pacer=pacer,
         )
 
-    async def build_open(job_id, spec, have=None, picks=None, replay_of=None):
+    async def build_open(job_id, spec, have=None, picks=None, replay_of=None, parent_id=None, imported_from=None):  # fmt: skip
         job = app.state.jobs[job_id]
         lb = LBApi(app.state.open_client, contact=settings.open_data_contact)
         pop = popularity(lb)
@@ -504,6 +628,11 @@ def create_app(settings=None):
                 app.state.store.put("listenbrainz_block", pop.blocked_until)  # honour Retry-After
             if replay_of:
                 doc["replay_of"] = replay_of
+            if parent_id:  # a branch: one parent, and the picks that seeded it
+                doc["parent_id"] = parent_id
+                doc["branch"] = {"parent_id": parent_id, "picks": picks_of(spec)}
+            if imported_from:
+                doc["imported_from"] = imported_from
             app.state.store.save(doc)
             app.state.registry.record_generation(doc)
             job.update(status="complete", generation_id=doc["id"], message="Preview ready")
@@ -515,19 +644,28 @@ def create_app(settings=None):
             logger.exception("Generation failed")
             job.update(status="failed", message="Generation failed unexpectedly. Check the log.")
 
-    def start_job(spec, have=None, picks=None, replay_of=None):
+    def picks_of(spec):
+        return [
+            {"artist_mbid": seed.mbid, "recording_mbids": [t.mbid for t in seed.songs if t.mbid]}
+            for seed in spec.seeds
+            if seed.mbid
+        ]
+
+    def start_job(spec, have=None, picks=None, replay_of=None, parent_id=None, imported_from=None):
         if any(j["status"] == "running" for j in app.state.jobs.values()):
             raise HTTPException(409, "A generation is already running. Wait for it to finish.")
         job_id = uuid4().hex
         app.state.jobs[job_id] = {"status": "running", "message": "Starting…"}
-        task = asyncio.create_task(build_open(job_id, spec, have, picks, replay_of))
+        task = asyncio.create_task(build_open(job_id, spec, have, picks, replay_of, parent_id, imported_from))  # fmt: skip
         app.state.tasks.add(task)
         task.add_done_callback(app.state.tasks.discard)
         return {"job_id": job_id}
 
     @app.post("/api/open/generations", status_code=202)
-    async def open_generate_route(spec: OpenRequest):
-        return start_job(spec)
+    async def open_generate_route(spec: OpenRequest, parent_id: str = ""):
+        if parent_id:
+            open_doc(parent_id)  # the parent must exist; it is never modified
+        return start_job(spec, parent_id=parent_id or None)
 
     @app.post("/api/open/generations/{generation_id}/refresh", status_code=202)
     async def open_refresh(generation_id: str, spec: OpenRequest | None = None):
@@ -579,14 +717,33 @@ def create_app(settings=None):
 
     @app.post("/api/open/generations/{generation_id}/edit")
     async def open_edit(generation_id: str, payload: dict):
+        """remove | replace (the next reserve) | {rank, reserve_recording_mbid}: swap that exact
+        reserve into the row's position; the swapped-out row becomes a reserve at the END. Ranks
+        are renumbered, `edited` is set and each edit is recorded in `edits` (the recipe carries it;
+        an offline replay re-scores from the snapshot and does not repeat edits). An exported
+        (frozen) generation refuses all edits."""
         async with app.state.mutation_lock:
             doc = open_doc(generation_id)
+            ensure_editable(doc)
             rows = doc["tracks"]
             target = next((r for r in rows if r["rank"] == payload.get("rank")), None)
             if target is None or target["locked"] or target["reserve"]:
                 raise ValueError("Choose an unlocked recommendation to edit.")
-            action = payload.get("action")
-            if action == "replace":
+            chosen = payload.get("reserve_recording_mbid")
+            action = "swap" if chosen else payload.get("action")
+            record = {"action": action, "rank": target["rank"], "out": target.get("recording_mbid")}
+            if action == "swap":
+                spare = next((r for r in rows if r["reserve"] and r.get("recording_mbid") == chosen), None)  # fmt: skip
+                if spare is None:
+                    raise ValueError("That song is not one of this generation's reserves.")
+                position = rows.index(target)
+                rows.remove(spare)
+                spare["reserve"] = False
+                rows[position] = spare
+                target["reserve"] = True
+                rows.append(target)  # the swapped-out row becomes the last reserve
+                record["in"] = chosen
+            elif action == "replace":
                 spare = next((r for r in rows if r["reserve"]), None)
                 if spare is None:
                     raise ValueError("No reserves are left to swap in.")
@@ -594,6 +751,7 @@ def create_app(settings=None):
                 rows.remove(spare)
                 spare["reserve"] = False
                 rows[position] = spare  # the next reserve takes the replaced row's place
+                record["in"] = spare.get("recording_mbid")
             elif action == "remove":
                 if sum(1 for r in rows if not r["reserve"]) == 1:
                     raise ValueError("Keep at least one song.")
@@ -604,7 +762,51 @@ def create_app(settings=None):
             for rank, row in enumerate(rows, 1):
                 row["rank"] = rank
             doc["edited"] = True
+            doc.setdefault("edits", []).append(record)
             return app.state.store.save(doc)
+
+    # ---- branching: a new generation seeded from picks in an existing one ------------------------
+    @app.post("/api/open/generations/{generation_id}/branch/prefill")
+    async def branch_prefill(generation_id: str, payload: dict):
+        """The request form for a branch, prefilled from the parent's settings. Seeds carry artist
+        MBIDs (no ambiguity picker) and the picked recordings with their MBIDs and any THIRD-PARTY
+        Spotify id (from the row or the registry; never one learned through Spotify). Creates and
+        changes nothing."""
+        doc = open_doc(generation_id)
+        picks = payload.get("picks")
+        if not isinstance(picks, list) or not 1 <= len(picks) <= 10:
+            raise ValueError("Pick between 1 and 10 artists.")
+        by_artist: dict = {}
+        for row in doc["tracks"]:
+            if row.get("artist_mbid"):
+                by_artist.setdefault(row["artist_mbid"], []).append(row)
+        seeds = []
+        for pick in picks:
+            mbid = str((pick or {}).get("artist_mbid", ""))
+            rows = by_artist.get(mbid)
+            if not rows:
+                raise ValueError("An artist you picked is not part of this generation.")
+            if any(s["mbid"] == mbid for s in seeds):
+                raise ValueError("Pick each artist only once.")
+            wanted = list(dict.fromkeys(str(m) for m in (pick.get("recording_mbids") or [])))
+            if len(wanted) > 10:
+                raise ValueError("Pick at most 10 songs per artist.")
+            songs = []
+            for m in wanted:
+                row = next((r for r in rows if r.get("recording_mbid") == m), None)
+                if row is None:
+                    raise ValueError("A song you picked is not by that artist in this generation.")
+                known = app.state.registry.best_id(m, kinds=("third-party",))
+                songs.append(
+                    {"title": row["title"][:200], "mbid": m, "spotify_id": row.get("spotify_id") or (known or {}).get("spotify_id")}  # fmt: skip
+                )
+            seeds.append({"name": rows[0]["artist"][:200], "mbid": mbid, "spotify_id": None, "songs": songs})  # fmt: skip
+        n = app.state.store.children(generation_id) + 1
+        suffix = " (branch)" if n == 1 else f" (branch {n})"
+        parent_title = doc["request"].get("title") or "Untitled playlist"
+        title = parent_title[: 100 - len(suffix)] + suffix
+        request = OpenRequest.model_validate(doc["request"] | {"seeds": seeds, "title": title})
+        return {"parent_id": generation_id, "request": request.model_dump(mode="json")}
 
     @app.post("/api/open/generations/{generation_id}/convert")
     async def open_convert(generation_id: str):
@@ -620,7 +822,17 @@ def create_app(settings=None):
 
     @app.get("/api/generations")
     async def history():
-        return app.state.store.recent()
+        docs = app.state.store.recent()
+        titles = {d["id"]: (d["request"] or {}).get("title") for d in docs}
+        for d in docs:  # lineage: the parent's title, even when the parent is older than the list
+            parent = d.get("parent_id")
+            if parent and parent not in titles:
+                try:
+                    titles[parent] = get_doc(parent)["request"].get("title")
+                except HTTPException:
+                    titles[parent] = None
+            d["parent_title"] = titles.get(parent) if parent else None
+        return docs
 
     @app.get("/api/generations/{generation_id}")
     async def generation(generation_id: str):

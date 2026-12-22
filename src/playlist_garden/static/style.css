@@ -585,3 +585,97 @@ tr.reserve td { opacity: 0.62; }
 tr.reserve .track-name { font-style: italic; }
 #notes .notice { margin: 0.4rem 0; }
 #artist-go { margin-top: 0.4rem; }
+
+/* ---- Spotify-free UI additions ---- */
+.topbar .local#spotify-state {
+  margin-left: auto;
+}
+.topbar #spotify-state + button {
+  margin-left: 0;
+}
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--white);
+  padding: 16px 20px;
+  margin: 16px 0;
+}
+.panel h3 {
+  margin: 0 0 6px;
+}
+.chooser {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--white);
+  white-space: normal;
+  max-width: 320px;
+}
+.chooser button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid #edf0e6;
+  padding: 6px 4px;
+  cursor: pointer;
+}
+.chooser button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.chooser small {
+  display: block;
+  color: var(--muted);
+}
+.branch-artist {
+  border-bottom: 1px solid #edf0e6;
+  padding: 8px 0;
+}
+.branch-songs {
+  margin: 4px 0 0 26px;
+  font-size: 12px;
+}
+.branch-songs label {
+  display: block;
+}
+.history-row.child {
+  margin-left: 28px;
+  border-left: 3px solid var(--lime);
+  padding-left: 12px;
+}
+.history-row .badge {
+  font-size: 9px;
+  border-radius: 4px;
+  background: var(--lime);
+  padding: 2px 5px;
+}
+.history-row .lineage {
+  font-size: 11px;
+  text-decoration: underline;
+  color: var(--green);
+}
+.summary {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  font-size: 12px;
+}
+.summary dt {
+  color: var(--muted);
+}
+.summary dd {
+  margin: 0;
+}
+.toggle-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+  font-size: 12px;
+}
+.section-heading #import {
+  margin-left: 16px;
+}

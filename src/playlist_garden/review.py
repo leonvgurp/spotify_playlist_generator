@@ -8,11 +8,26 @@ Files live in data/review/ as <name>.enc, mode 0600, and are deleted after REVIE
 
 import argparse
 import os
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 from .secure import Vault
+
+BANNER = "READ IN A STANDALONE TERMINAL. Do not copy this into an editor or a chat: it holds Spotify catalogue labels. (q closes the pager.)"  # fmt: skip
+
+
+def page(text):
+    """Show text in `less` (alternate screen, so nothing stays in the scrollback). Returns False
+    when no pager is available: the caller then refuses rather than print into the scrollback."""
+    less = shutil.which("less")
+    if not less:
+        return False
+    body = f"{BANNER}\n{'=' * min(len(BANNER), 100)}\n{text}\n"
+    subprocess.run([less, "-S"], input=body, text=True, check=False)  # no -R: escapes stay inert
+    return True
 
 
 class ReviewFiles:
@@ -97,10 +112,14 @@ def main(argv=None):
             print("Refused: review files are shown only on an interactive terminal (stdout is not one). Run this yourself in a terminal.", file=sys.stderr)  # fmt: skip
             return 2
         try:
-            print(files.show(args.name))
+            text = files.show(args.name)
         except FileNotFoundError as exc:
             print(exc, file=sys.stderr)
             return 1
+        print(BANNER)
+        if not page(text):
+            print("Refused: no pager (less) found, and review text is never printed into the scrollback.", file=sys.stderr)  # fmt: skip
+            return 2
     else:
         print(f"deleted {files.purge(args.all)} file(s)")
     return 0

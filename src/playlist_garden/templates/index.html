@@ -7,6 +7,7 @@
     <title>Playlist Garden</title>
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/static/style.css" />
+    <script src="/static/helpers.js" defer></script>
     <script src="/static/app.js" defer></script>
   </head>
   <body>
@@ -15,6 +16,7 @@
         ><span class="brand-mark">♫</span> Playlist Garden</a
       ><span class="local">PERSONAL · LOCAL</span
       ><a href="/quota" target="_blank" rel="noopener" class="quota-link">Spotify quota</a
+      ><span id="spotify-state" class="local" role="status"></span
       ><button id="connect" class="outline">Connect Spotify</button>
     </header>
     <main>
@@ -26,7 +28,6 @@
           connections between them.
         </p>
       </section>
-      <div id="setup" class="notice" hidden></div>
       <div id="error" role="alert" class="notice error" hidden></div>
       <div class="workspace">
         <section class="card seeds">
@@ -62,6 +63,10 @@
         <section class="card settings">
           <p class="eyebrow">02 / MAKE IT YOURS</p>
           <h2>Shape the playlist</h2>
+          <div id="branch-banner" class="notice" hidden>
+            <span id="branch-banner-text"></span>
+            <button id="branch-cancel" type="button" class="quiet">Cancel branch</button>
+          </div>
           <form id="settings-form">
             <label for="title">Playlist title</label
             ><input
@@ -174,11 +179,29 @@
         <div class="toolbar">
           <button id="apply" class="primary">Re-score with these settings</button
           ><button id="refresh" class="outline">Refresh recommendations</button
+          ><button id="branch" class="outline">Branch</button
           ><button id="save" class="outline">Convert to Spotify</button
           ><a id="csv" class="text-link">CSV ↓</a
-          ><a id="json" class="text-link">JSON ↓</a>
+          ><a id="json" class="text-link">Download recipe (JSON) ↓</a
+          ><label class="text-link" for="include-export"
+            ><input id="include-export" type="checkbox" /> include export details</label
+          >
         </div>
+        <p id="export-note" class="hint" hidden></p>
         <div id="export-result" role="status"></div>
+        <section id="branch-panel" class="panel" hidden>
+          <h3>Branch from this playlist</h3>
+          <p class="muted">
+            Tick up to 10 artists and, for each, up to 10 songs. The new playlist starts from your
+            picks; this one is not changed.
+          </p>
+          <div id="branch-artists"></div>
+          <div class="toolbar">
+            <button id="branch-create" class="primary">Create branch</button
+            ><button id="branch-close" class="quiet" type="button">Close</button
+            ><span id="branch-count" class="muted"></span>
+          </div>
+        </section>
         <div id="notes"></div>
         <div id="funnel" class="hint"></div>
         <div class="table-scroll">
@@ -200,7 +223,32 @@
         <div class="section-heading">
           <h2>Saved generations</h2>
           <span class="muted">Stored on this computer</span>
+          <button id="import" class="outline" type="button">Import recipe (JSON)</button>
+          <input id="import-file" type="file" accept=".json,application/json" hidden />
         </div>
+        <section id="import-panel" class="panel" hidden>
+          <h3>Import recipe</h3>
+          <dl id="import-summary" class="summary"></dl>
+          <label id="import-mismatch-row" class="toggle-line" hidden
+            ><input id="import-mismatch" type="checkbox" />
+            <span>The checksums do not match: the file was edited or damaged. Continue anyway.</span></label
+          >
+          <label id="import-dup-row" class="toggle-line" hidden
+            ><input id="import-dup" type="checkbox" />
+            <span>A generation with this id already exists here. Keep both.</span></label
+          >
+          <div class="toolbar">
+            <button id="import-load" class="primary" type="button">Load as saved generation</button
+            ><button id="import-fresh" class="outline" type="button">Re-run with fresh data</button
+            ><button id="import-cancel" class="quiet" type="button">Cancel</button>
+          </div>
+          <p class="hint">
+            "Load" re-scores from the file's saved data with no network calls. "Re-run" fetches
+            current MusicBrainz and ListenBrainz data. Spotify ids and the file's export section are
+            never imported.
+          </p>
+          <div id="import-result" role="status"></div>
+        </section>
         <div id="history"></div>
       </section>
     </main>

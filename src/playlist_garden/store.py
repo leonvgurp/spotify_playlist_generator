@@ -128,10 +128,23 @@ class Store:
                 "SELECT document FROM generations ORDER BY rowid DESC LIMIT 30"
             ).fetchall()
         return [
-            {k: d.get(k) for k in ("id", "created_at", "request", "status", "kind")}
+            {
+                **{k: d.get(k) for k in ("id", "created_at", "request", "status", "kind")},
+                "parent_id": d.get("parent_id"),
+                "imported_from": d.get("imported_from"),
+                "export_status": (d.get("export") or {}).get("status"),
+            }
             for (raw,) in rows
             if (d := json.loads(raw))
         ]
+
+    def children(self, parent_id):
+        """How many generations were branched from this one."""
+        with self.connect() as db:
+            return db.execute(
+                "SELECT COUNT(*) FROM generations WHERE json_extract(document,'$.parent_id')=?",
+                (parent_id,),
+            ).fetchone()[0]
 
     def clear_account_exports(self, exports_dir=None):
         """Disconnect: forget everything tied to the Spotify account (playlist ids and links,

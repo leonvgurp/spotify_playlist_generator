@@ -99,6 +99,7 @@ async def offline(recipe):
         "same_code": here.git_commit == recipe.app.git_commit
         and not here.git_dirty
         and not recipe.app.git_dirty,  # fmt: skip
+        "manual_edits": len(recipe.edits),  # not replayed: the re-score starts from the snapshot
         "recipe_commit": recipe.app.git_commit,
         "this_commit": here.git_commit,
         "document": doc,
@@ -123,6 +124,8 @@ def text_report(report):
     lines = []
     if report["mode"] == "offline":
         lines.append("OFFLINE replay: " + ("identical to the saved result." if report["identical"] else f"{len(report['differences'])} rows differ."))  # fmt: skip
+        if report.get("manual_edits"):
+            lines.append(f"Note: the saved result had {report['manual_edits']} manual edit(s); a replay re-scores from the snapshot and does not repeat them.")  # fmt: skip
         if not report["same_code"]:
             lines.append(f"Note: the code differs from the recipe's ({report['recipe_commit'][:8]} vs {report['this_commit'][:8]}, or uncommitted changes), so differences may be expected.")  # fmt: skip
         for d in report["differences"][:30]:

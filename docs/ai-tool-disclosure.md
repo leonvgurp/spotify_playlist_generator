@@ -115,3 +115,14 @@ Date I checked the retention and training settings of each tool listed above:
 - Tool: Claude Code (model named in the commit trailers)
 - Notes: the owner's editor selection (an unsaved buffer holding the decrypted audit round 1 report) was attached to a chat message, so the tool received Spotify catalogue labels (titles, artist names, durations) for about 26 cases. No live command printed it; it arrived through the editor. The content is not repeated or used. Actions: this entry; the owner is asked to discard the unsaved buffer and not to select review output while the tool is attached; the tool cannot delete its own context, so the exposure stands for this session
 - Spotify Content seen in tool output: about 26 audit-report cases with Spotify titles, artist names and durations, via an editor selection (owner-pasted, not from a command)
+
+### 2026-12-22 15:08 UTC · a2e6da1 · Audit classifier changes and Spotify-free UI (part 1), offline
+- Tool: Claude Code (model named in the commit trailers)
+- Notes: new audit categories with MusicBrainz artist equivalence, export gate with edit-variant and strict-length, audit-recheck stage (not run), review show pager; reserve chooser, branching, lineage, recipe import and export in the main page; all tests use hand-written synthetic data; no live Spotify call was made; no label file or Spotify id was read
+- Spotify Content seen in tool output: none
+
+### 2026-12-22 15:09 UTC · a2e6da1 · live Spotify stage audit-recheck
+- Tool: Claude Code (model named in the commit trailers)
+- Live Spotify stage run: audit-recheck; units from the quota ledger: {'auth': 0.0, 'tracks': 11.0}
+- Notes: automatic entry by spotify-stage
+- Spotify Content seen in tool output: none

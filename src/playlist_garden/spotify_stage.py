@@ -83,7 +83,17 @@ async def main_async(args):
     stage = args.stage
     if stage == "5":
         return await stage_five(args)
-    name, units = PLANS[stage]
+    if stage == "audit-recheck":
+        from . import audit_recheck
+
+        todo = audit_recheck.items(settings.data_dir, registry)
+        name = f"GET /tracks?ids=<{len(todo)} round-1 ids that were not confirmed> (one request)"
+        units = {"tracks": len(todo)}
+        if len(todo) > audit_recheck.MAX_IDS:
+            print(f"Refused: {len(todo)} ids is more than one request. Nothing was sent.")
+            return 3
+    else:
+        name, units = PLANS[stage]
     info = quota.project_by_group(units)
     print(f"Stage {stage}: {name}")
     print("planned units:", units, "| verdicts:", {g: v["verdict"] for g, v in info["groups"].items()}, "| gate:", info["gate"])  # fmt: skip
@@ -109,7 +119,7 @@ async def main_async(args):
     try:
         async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
             spotify = Spotify(settings, store, client, quota=quota, live_only=True)
-            expected = await run_stage(stage, args, spotify, settings, registry, store)
+            expected = await run_stage(stage, args, spotify, settings, registry, store, todo if stage == "audit-recheck" else None)
     except ProviderQuotaExceeded as exc:
         print(f"Stopped: quota reached. Do not retry; unblock about {datetime.fromtimestamp(datetime.now().timestamp() + exc.retry_after):%Y-%m-%d %H:%M}.")  # fmt: skip
         return 4
@@ -142,14 +152,24 @@ async def stage_five(args):
     if not args.generation:
         print("Name the generation: pixi run spotify-stage 5 --generation <id> [--plan]")
         return 2
-    ns = argparse.Namespace(generation_id=args.generation, dry_run=args.plan, confirm=not args.plan, yes=args.yes, force=args.force, verify="all", reserves="", no_refill=False)  # fmt: skip
+    ns = argparse.Namespace(generation_id=args.generation, dry_run=args.plan, confirm=not args.plan, yes=args.yes, force=args.force, verify="all", reserves="", no_refill=False, strict_length=False)  # fmt: skip
     return await spotify_export.cli(ns)
 
 
-async def run_stage(stage, args, spotify, settings, registry, store):
+async def run_stage(stage, args, spotify, settings, registry, store, todo=None):
     from .export import Exporter
     from .spotify_pick import Recording, candidate_from, pick
 
+    if stage == "audit-recheck":
+        import httpx
+
+        from . import audit_recheck
+        from .open_data import DiskCache, Metrics, OpenData, RateLimiter
+
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as mb_client:
+            cache = DiskCache(settings.data_dir / "musicbrainz_cache.sqlite3")
+            data = OpenData(mb_client, Metrics(), cache=cache, contact=settings.open_data_contact, mb_limiter=RateLimiter(1.05))  # fmt: skip
+            return await audit_recheck.recheck(todo, spotify, registry, data, store, settings)
     items = [] if stage == "1" else sample(settings.data_dir, registry)
     if stage == "1":
         await spotify.call("GET", "/me")  # body never read or printed
@@ -193,7 +213,7 @@ async def run_stage(stage, args, spotify, settings, registry, store):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="spotify-stage")
-    ap.add_argument("stage", choices=["1", "2", "3", "4", "5", "audit"])
+    ap.add_argument("stage", choices=["1", "2", "3", "4", "5", "audit", "audit-recheck"])
     ap.add_argument("--plan", action="store_true", help="show the plan and units; no HTTP")
     ap.add_argument("--generation", default="", help="stage 5: the generation id")
     ap.add_argument("--yes", action="store_true")

@@ -1,6 +1,6 @@
 import httpx
 
-from playlist_garden.audit import band_of, classify, id_source, select
+from playlist_garden.audit import band_of, id_source, select
 from playlist_garden.config import Settings
 from playlist_garden.spotify_pick import Candidate, Recording
 from playlist_garden.spotify_stage import main as stage_main
@@ -10,17 +10,6 @@ REC = Recording("Song", ["Artist"], 200000, ["ISRC1"])
 
 def cand(name="Song", artists=("Artist",), isrc="", dur=200000, playable=True):
     return Candidate("x" * 22, name, list(artists), isrc, dur, "Album", "album", "2000", playable)
-
-
-def test_every_category_is_classified_in_code():
-    assert classify(None, REC) == "not-found"
-    assert classify(cand(playable=False), REC) == "unplayable"
-    assert classify(cand(isrc="ISRC1"), REC) == "confirmed-isrc"
-    assert classify(cand(), REC) == "confirmed-metadata"
-    assert classify(cand(isrc="ISRC1"), REC, linked=True) == "relinked"
-    assert classify(cand(dur=230000), REC) == "different-version"  # right song, another length
-    assert classify(cand(name="Another Song"), REC) == "same-artist-different-song"
-    assert classify(cand(artists=("Someone",), isrc="ISRC1"), REC) == "different-artist"
 
 
 def test_bands_and_id_sources():

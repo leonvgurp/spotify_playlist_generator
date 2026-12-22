@@ -25,10 +25,12 @@ from pathlib import Path
 
 from . import compliance
 from .ailog import DOC, Refused, append_entry, stage_units
+from .artists import credit_artist_mbids, equivalent_names
+from .audit import classify, export_decision
 from .export import Exporter
 from .providers import ProviderError, ProviderQuotaExceeded
 from .review import ReviewFiles
-from .spotify_pick import Recording, candidate_from, gate, pick
+from .spotify_pick import Recording, candidate_from, pick
 
 VERIFY = ("all", "exceptions", "off")
 STOP_SHARE = 0.20  # more than this share of rows needing a substitute: stop and ask
@@ -78,6 +80,7 @@ class SpotifyExport:
         self.spotify, self.settings, self.quota = spotify, settings, quota
         self.meta_cache: dict = {}
         self.searches = 0
+        self.strict_length = False  # --strict-length: an edit of another length is not accepted
 
     # --- 1. dry run: no HTTP at all ------------------------------------------------------------
     def dry_run(self, doc, reserves=None, no_refill=False, verify="all"):
@@ -151,11 +154,14 @@ class SpotifyExport:
         if known and known["isrcs"] is not None and known["length_ms"] is not None:
             artists = [known["credit_name"]] if known["credit_name"] else [row["artist"]]
             rec = Recording(known["title"] or row["title"], artists, known["length_ms"] or None, known["isrcs"])  # fmt: skip
+            rec.equivalents = await equivalent_names(self.data, known.get("artist_mbids") or [])
         else:
             found = await self.data.mb(f"recording/{mbid}", inc="isrcs+artist-credits")
             names = [c.get("name") or c["artist"]["name"] for c in found.get("artist-credit", []) if isinstance(c, dict)]  # fmt: skip
             rec = Recording(found.get("title") or row["title"], names or [row["artist"]], found.get("length"), found.get("isrcs") or [])  # fmt: skip
-            self.registry.upsert_recording(mbid, title=rec.title, credit_name=names[0] if names else row["artist"], length_ms=rec.length_ms or 0, isrcs=rec.isrcs)  # fmt: skip
+            amb = credit_artist_mbids(found)
+            rec.equivalents = await equivalent_names(self.data, amb)
+            self.registry.upsert_recording(mbid, title=rec.title, credit_name=names[0] if names else row["artist"], length_ms=rec.length_ms or 0, isrcs=rec.isrcs, artist_mbids=amb or None)  # fmt: skip
         self.meta_cache[mbid] = rec
         return rec
 
@@ -191,13 +197,15 @@ class SpotifyExport:
         query = f'artist:"{rec.artists[0].replace(chr(34), "")}" track:"{rec.title.replace(chr(34), "")}"'
         result = await self.spotify.call("GET", "/search", params={"q": query, "type": "track", "limit": 10})  # fmt: skip
         cands = [c for d in result.get("tracks", {}).get("items", []) if (c := candidate_from(d))]
-        chosen = pick(cands, rec)
+        chosen = pick(cands, rec, self.strict_length)
         mbid = item.row["recording_mbid"]
         if not chosen:
             self.registry.mark_missing(mbid)
             return False
         item.id, item.how, item.status = chosen.id, "search", chosen.level
-        item.chosen_by, item.passed, item.flags = chosen.chosen_by, chosen.passed, chosen.flags
+        item.chosen_by, item.passed, item.flags = chosen.chosen_by, chosen.passed, list(chosen.flags)  # fmt: skip
+        if chosen.level == "same-song-edit":
+            item.flags.append("edit-variant")
         by_id = {c.id: c for c in cands}[chosen.id]
         item.labels = {"spotify": f"{', '.join(by_id.artists)} - {by_id.name} ({by_id.duration_ms // 1000}s)", "musicbrainz": f"{', '.join(rec.artists)} - {rec.title}"}  # fmt: skip
         self.registry.set_map(
@@ -231,28 +239,32 @@ class SpotifyExport:
                         by_id[d["linked_from"]["id"]] = c  # relinked: judged by what it resolves to
             for i in batch:
                 c, mbid = by_id.get(i.id), i.row["recording_mbid"]
+                how = {"own": "labs", "registry": "labs"}.get(i.how, i.how)
                 if c is None:
-                    self.registry.set_map(
-                        mbid, i.id, i.how if i.how in ("labs", "search") else "labs", "mismatch"
-                    )
+                    self.registry.set_map(mbid, i.id, how if how in ("labs", "search") else "labs", "mismatch")  # fmt: skip
                     failed.append(i)
                     continue
-                if not c.playable:
+                rec = await self.meta(i.row)
+                category = classify(c, rec, linked=c.id != i.id)
+                decision = export_decision(category, c, rec, self.strict_length)
+                if category == "unplayable":
                     self.registry.set_map(mbid, i.id, "labs", "unplayable")
                     failed.append(i)
-                    continue
-                level = gate(c, await self.meta(i.row))
-                if level:
-                    i.status = level
-                    how = {"own": "labs", "registry": "labs"}.get(i.how, i.how)
-                    self.registry.set_map(mbid, i.id, how, level)
-                else:
+                elif decision == "fail":
                     self.registry.set_map(mbid, i.id, "labs", "mismatch")
                     failed.append(i)
+                else:
+                    i.status = category if category in ("confirmed-isrc", "confirmed-metadata", "confirmed-credit-variant") else "same-song-edit"  # fmt: skip
+                    if decision == "edit-variant" or category == "different-version":
+                        i.flags = [*i.flags, "edit-variant"]
+                    elif category == "confirmed-credit-variant":
+                        i.flags = [*i.flags, "credit-variant"]
+                    self.registry.set_map(mbid, i.id, how, i.status)
         return failed
 
     # --- resolve, substitute, refill ------------------------------------------------------------------
-    async def resolve(self, doc, reserves=None, no_refill=False, verify="all", yes=False):
+    async def resolve(self, doc, reserves=None, no_refill=False, verify="all", yes=False, strict_length=False):  # fmt: skip
+        self.strict_length = strict_length
         main, pool = split_rows(doc)
         reserves = reserves or {}
         items = [Item(r) for r in main]
@@ -330,7 +342,7 @@ class SpotifyExport:
         return final, drops
 
     # --- 4. create and fill ------------------------------------------------------------------------------
-    async def run(self, doc, reserves=None, no_refill=False, verify="all", yes=False):
+    async def run(self, doc, reserves=None, no_refill=False, verify="all", yes=False, strict_length=False):  # fmt: skip
         """Resolve, verify, then write. Spotify-derived ids and the playlist link are kept ONLY in
         the encrypted export record (and the registry); the generation document gets status and
         codes, never an id or link."""
@@ -351,7 +363,7 @@ class SpotifyExport:
 
         try:
             if private.get("status") not in ("resolved", "writing", "paused-quota") or "rows" not in private:  # fmt: skip
-                final, drops = await self.resolve(doc, reserves, no_refill, verify, yes)
+                final, drops = await self.resolve(doc, reserves, no_refill, verify, yes, strict_length)
                 private.update(
                     status="resolved",
                     rows=[
@@ -404,6 +416,7 @@ class SpotifyExport:
             "dropped": len(state.get("dropped", [])),
             "refilled": sum(1 for r in rows if r["tag"] == "refill"),
             "substituted": sum(1 for r in rows if r["tag"] == "substituted"),
+            "edit_variant": sum(1 for r in rows if "edit-variant" in (r.get("flags") or [])),
             "units_by_group": units,
             "search_resolved": [
                 {k: r[k] for k in ("rank", "mbid", "chosen_by", "status", "passed", "flags")}
@@ -478,7 +491,7 @@ async def cli(args):
         try:
             gate_or_refuse(info, args.yes, args.force)
             os.environ["ALLOW_LIVE_SPOTIFY"] = "1"  # for this run only
-            state = await service.run(doc, reserves, args.no_refill, args.verify, args.yes)
+            state = await service.run(doc, reserves, args.no_refill, args.verify, args.yes, getattr(args, "strict_length", False))  # fmt: skip
         except ExportStop as exc:
             print(f"Stopped: {exc}")
             return 3
@@ -504,7 +517,7 @@ async def cli(args):
 def print_summary(state, service):
     s = state["summary"]
     print("\nPlaylist created (private). The link is in the ENCRYPTED export record: pixi run review show export-<id>")  # fmt: skip
-    print(f"rows {s['rows']}; resolved by {s['resolved_by']}; searched {s['searched']}; dropped {s['dropped']}; refilled {s['refilled']}; substituted {s['substituted']}")  # fmt: skip
+    print(f"rows {s['rows']}; resolved by {s['resolved_by']}; searched {s['searched']}; dropped {s['dropped']}; refilled {s['refilled']}; substituted {s['substituted']}; edit-variant {s.get('edit_variant', 0)}")  # fmt: skip
     print("units by group:", s["units_by_group"])
     for r in s["search_resolved"]:  # codes and MBIDs only; labels go to the encrypted review file
         print(f"  search-resolved rank {r['rank']} ({r['mbid']}): {r['chosen_by']} / {r['status']} / {r['passed']} passed {r['flags']}")  # fmt: skip
@@ -523,6 +536,7 @@ def main(argv=None):
     ap.add_argument("--verify", choices=VERIFY, default="all")
     ap.add_argument("--reserves", default="")
     ap.add_argument("--no-refill", action="store_true")
+    ap.add_argument("--strict-length", action="store_true", help="do not accept an edit of another length (default: accepted and counted as edit-variant)")  # fmt: skip
     return asyncio.run(cli(ap.parse_args(argv)))
 
 

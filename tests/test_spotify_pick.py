@@ -14,7 +14,8 @@ def test_the_gate_needs_the_artist_and_either_the_isrc_or_title_plus_duration():
         gate(c("a", isrc="GBAYE9500001", dur=1), REC) == "confirmed-isrc"
     )  # ISRC wins over length
     assert gate(c("a", dur=259500), REC) == "confirmed-metadata"  # 1.5 s off: fine
-    assert gate(c("a", dur=262000), REC) is None  # 4 s off: no
+    assert gate(c("a", dur=262000), REC, strict_length=True) is None  # 4 s off: no when strict
+    assert gate(c("a", dur=262000), REC) == "same-song-edit"  # an edit of the song: soft pass
     assert gate(c("a", name="Other Song"), REC) is None  # right length, wrong title
     assert (
         gate(c("a", artists=("Blur",), isrc="GBAYE9500001"), REC) is None

@@ -57,6 +57,14 @@ The preview shows the **saved** title and settings. **Apply settings to saved da
 
 **Reproduce this generation** creates an editable local copy without a Spotify export attached. It reruns the algorithm for an unedited generation, or copies the exact selections of a manually edited preview.
 
+### Reserves, branching and recipes in the page
+
+- **Replace with…** (on each non-locked row) lists this generation's reserves (MusicBrainz title and artist, source, low-confidence flag). Clicking one swaps that exact reserve into the row's position; the swapped-out song becomes the last reserve, ranks are renumbered, the generation is marked edited and each edit is recorded in `edits`. **Remove** is unchanged. A generation whose export has started or finished is frozen and refuses edits. A recipe's rows already include manual edits; an offline replay re-scores from the snapshot and says that the edits are not repeated.
+- **Branch** opens a picker with the generation's artists (its seeds plus the artists of its selected and reserve rows, only those with a MusicBrainz id) and their songs (locked inputs, selected, reserve). Tick up to 10 artists and up to 10 songs each, then **Create branch**: the normal form opens prefilled from the parent's settings with those artists (by MBID, no ambiguity picker) and songs (recording MBIDs and any *third-party* Spotify id from the row or the registry, never one learned through Spotify). The title defaults to `{parent title} (branch)`, then `(branch 2)`, `(branch 3)`. The parent is never changed; a branch has one parent (`parent_id`), and its recipe carries `parent_id` and `branch_picks`. History shows children indented under their parent with a "branched from…" link, and an export badge.
+- **Download recipe (JSON)** is on every loaded generation; the recipe leaves out the export section (playlist ids and links) unless "include export details" is ticked.
+- **Import recipe (JSON)** (history section): the browser checks for `.json` and at most 20 MB; the server validates the schema, refuses unknown `schema_version`, and shows title, mode, seeds, date, app version, counts and checksum status. A checksum mismatch needs a ticked box to continue. Then either *Load as saved generation* (an offline re-score from the file's snapshot, no network; identical with the same app version, otherwise it says so and lists what differs) or *Re-run with fresh data* (MusicBrainz and ListenBrainz, then overlap and rows added and removed; the detailed report stays on `/dev/replay`). An import always gets a new id and `imported_from` (it never overwrites; an existing identical id asks "keep both"). The file's export section and parent id are discarded, and a `spotify_id` is kept only if it looks like one (22 letters and digits); imports never write ids to the registry or an export record. Strings are rendered with `textContent`.
+- The header shows a neutral "Spotify: connected / not connected" with Connect or Disconnect. Generation needs no Spotify configuration; a missing `SPOTIFY_CLIENT_ID` is mentioned only next to the export controls.
+
 ### How recommendations work
 
 1. **Seeds.** Each artist is resolved to a MusicBrainz ID (a given ID, a Spotify link's MusicBrainz relationship, a ListenBrainz lookup, then a MusicBrainz name search). Ambiguous names are shown for you to choose.
@@ -99,7 +107,7 @@ Generation never touches Spotify and works with no Spotify configuration. Export
 ```sh
 pixi run export <generation_id> --dry-run            # no HTTP at all: what has ids, what needs a search, units, verdicts
 pixi run export <generation_id> --confirm [--yes] [--force] [--verify all|exceptions|off] \
-      [--reserves "12:<reserve recording mbid>,15:<mbid>"] [--no-refill]
+      [--reserves "12:<reserve recording mbid>,15:<mbid>"] [--no-refill] [--strict-length]
 ```
 
 **Assigning ids, cheapest first.** (a) a known id: the registry, the row's own id from labs or MusicBrainz, a link you gave; (b) otherwise the best Spotify candidate for the *canonical* recording; (c) if nothing passes, the song is dropped from the export with a reason code, its slot is refilled from the next reserve that has an id (flagged `refill`, unless `--no-refill`), the registry marks the recording `missing` for about 14 days, and the generation and recipe are untouched. If more than 20% of rows need a substitute, the run stops and asks (`--yes` to continue).
@@ -140,7 +148,22 @@ The Terms (last updated 8 Dec 2026) set hard rules; the app is built around them
 
 ### ID mapping audit
 
-*To be filled in after review.* `scripts/spotify_id_audit.py` checks ids in two rounds of 100 (two requests of 50 each; an optional third round only if you ask), in two frames that are never pooled: playlist-like (selected and reserve rows plus top-ranked recordings of neighbour artists) and stress (tail ranks, MusicBrainz-only ids, labs/MusicBrainz disagreements). Each id is judged in code against MusicBrainz: confirmed (ISRC, or artist + title + length within 3 s); hard errors (different artist, same artist but different song, not found); soft (different version, unplayable, relinked). It reports counts, error rates with 95% Wilson intervals and units; the labelled side-by-side report goes to an encrypted review file. There is no automatic pass or fail rule; the script is one-off and safe to delete after use.
+`scripts/spotify_id_audit.py` checks ids in rounds of 100 (two requests of 50 each; round 2 only on the owner's "go audit round 2"), in two frames that are never pooled: playlist-like (selected and reserve rows plus top-ranked recordings of neighbour artists) and stress (tail ranks, MusicBrainz-only ids, labs/MusicBrainz disagreements). Each id is judged in code against MusicBrainz (`audit.classify`):
+
+| Category | Meaning | Kind |
+| --- | --- | --- |
+| `confirmed-isrc`, `confirmed-metadata` | ISRC match; or artist, title and length within 3 s | pass |
+| `confirmed-credit-variant` | artist not equivalent by the MusicBrainz rule below, but `title_key` equal and either the length is within 3 s or the ISRC matches | soft, flagged |
+| `same-song-edit` | artist equivalent, `title_key` equal, length differs by more than 3 s | soft, flagged |
+| `different-version` | version classes differ (live versus studio, or an edit marker), or the length is unknown | soft |
+| `relinked` | the id resolves to a relinked track; it passes | soft |
+| `different-artist`, `different-song`, `not-found`, `unplayable` | not the song, or not usable | **hard** |
+
+**Artist equivalence** (no Spotify involved): a Spotify credit matches when any of its artist names equals, after normalising, any credited name of the recording, or any alias, group or member name MusicBrainz lists (`artist?inc=aliases+artist-rels`, the 1/s limiter, cached 30 days). Superset credits (featured artists) still match. Titles compare by `title_key`: brackets and dash suffixes are dropped, and punctuation, dotted abbreviations and middle dots do not matter. A venue or a full date in a bracket, or "live at/in", marks a live recording; "Remastered 2011" stays a remaster.
+
+The report gives hard-error and soft rates separately, per frame and per id source (labs, MusicBrainz), with 95% Wilson intervals; hard errors are the headline. There is no automatic pass or fail rule. `pixi run spotify-stage audit-recheck` (only on the owner's "go audit recheck") re-fetches only the round-1 ids that were not confirmed (one request, about one unit each), applies the current classifier and prints counts, and per case the MBID, the old and new category and numeric deltas; labelled detail goes only to the encrypted review file `audit-recheck`. `pixi run review show <name>` prints a banner and pages the text (`less`, alternate screen) and refuses on a non-terminal or without a pager.
+
+**Export gate.** In `export`, `confirmed-*` and `same-song-edit` pass (edits are counted as `edit-variant` in the summary and flagged on the row); hard errors and live-versus-studio mismatches substitute a reserve; `--strict-length` also substitutes edits (default off). Version class and nearest length stay tie-breaks, never gates, and the pick is still independent of Spotify's order.
 
 ## Considerations and technical details
 

@@ -942,6 +942,22 @@
     "app": {
       "$ref": "#/$defs/AppInfo"
     },
+    "branch_picks": {
+      "anyOf": [
+        {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Branch Picks"
+    },
     "checksums": {
       "$ref": "#/$defs/Checksums"
     },
@@ -951,6 +967,14 @@
     },
     "data": {
       "$ref": "#/$defs/DataInfo"
+    },
+    "edits": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Edits",
+      "type": "array"
     },
     "export": {
       "anyOf": [

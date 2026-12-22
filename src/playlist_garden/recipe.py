@@ -8,6 +8,7 @@ enough for an offline re-score), and the result. Never a token, never an account
 import hashlib
 import json
 import platform
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -119,6 +120,11 @@ class Recipe(BaseModel):
     snapshot: RecipeSnapshot
     result: Result
     export: dict | None = None
+    # Branching: the picks (artist MBIDs and the recording MBIDs chosen from the parent), and
+    # manual edits made after generation (rows in `result` already reflect them; an offline replay
+    # re-scores from the snapshot and does NOT replay them).
+    branch_picks: list[dict] | None = None
+    edits: list[dict] = Field(default_factory=list)
     checksums: Checksums
     model_config = ConfigDict(populate_by_name=True)
 
@@ -244,6 +250,8 @@ def build_recipe(doc: dict, include_export=False, token_present=None) -> dict:
         "snapshot": snapshot,
         "result": result,
         "export": redact_export(doc.get("export"), include_export),
+        "branch_picks": (doc.get("branch") or {}).get("picks"),
+        "edits": doc.get("edits", []),
     }
     # Round-trip through the models so the file always matches the schema, then checksum.
     model = Recipe.model_validate(
@@ -297,3 +305,34 @@ def schema_json() -> str:
 
 if __name__ == "__main__":  # python -m playlist_garden.recipe > schema/generation.schema.json
     sys.stdout.write(schema_json())
+
+
+_ID_SHAPE = re.compile(r"[A-Za-z0-9]{22}")
+
+
+def scrub_spotify_ids(value):
+    """A copy that keeps a `spotify_id` / `spotify_ids` value only when it LOOKS like a Spotify id
+    (22 letters and digits); anything else is dropped. A file cannot prove an id is third-party, so
+    ids are never written to the registry or an export record by an import."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k == "spotify_id":
+                if isinstance(v, str) and _ID_SHAPE.fullmatch(v):
+                    out[k] = v
+            elif k == "spotify_ids":
+                out[k] = [i for i in v if isinstance(i, str) and _ID_SHAPE.fullmatch(i)] if isinstance(v, list) else []  # fmt: skip
+            else:
+                out[k] = scrub_spotify_ids(v)
+        return out
+    if isinstance(value, list):
+        return [scrub_spotify_ids(v) for v in value]
+    return value
+
+
+def clean_for_import(recipe: "Recipe") -> "Recipe":
+    """The recipe as imported: no Spotify ids, no export section, no lineage from another install."""
+    body = scrub_spotify_ids(recipe.model_dump(mode="json", by_alias=True))
+    body["export"] = None
+    body["parent_id"] = None
+    return Recipe.model_validate(body)

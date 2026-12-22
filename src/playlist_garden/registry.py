@@ -13,8 +13,8 @@ from .versions import version_class
 
 DEFAULT_TTL_DAYS = 7  # SPOTIFY_DATA_TTL_DAYS: lifetime of anything learned through the Spotify API
 HOW = ("labs", "musicbrainz-url", "search", "user-link")
-STATUS = ("unverified", "confirmed-isrc", "confirmed-metadata", "mismatch", "missing", "unplayable")
-GOOD = {"confirmed-isrc": 0, "confirmed-metadata": 1, "unverified": 2}  # usable, best first
+STATUS = ("unverified", "confirmed-isrc", "confirmed-metadata", "confirmed-credit-variant", "same-song-edit", "mismatch", "missing", "unplayable")  # fmt: skip
+GOOD = {"confirmed-isrc": 0, "confirmed-metadata": 1, "confirmed-credit-variant": 2, "same-song-edit": 3, "unverified": 4}  # fmt: skip  # usable, best first
 THIRD, SPOTIFY = "third-party", "spotify"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recording (

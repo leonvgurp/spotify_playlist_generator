@@ -30,13 +30,16 @@ from pathlib import Path
 
 import httpx
 
+from playlist_garden.artists import recording_with_equivalents
 from playlist_garden.audit import (
     CATEGORIES,
+    HARD,
+    PASSES,
     classify,
     deltas,
     id_source,
     rates,
-)  # noqa: E501
+)
 from playlist_garden.config import Settings
 from playlist_garden.open_data import DiskCache, Metrics, OpenData, RateLimiter
 from playlist_garden.providers import ProviderError, Spotify
@@ -45,7 +48,7 @@ from playlist_garden.registry import Registry
 from playlist_garden.resolve_inputs import resolve_artist
 from playlist_garden.review import ReviewFiles
 from playlist_garden.secure import Vault
-from playlist_garden.spotify_pick import Recording, candidate_from
+from playlist_garden.spotify_pick import candidate_from
 from playlist_garden.store import Store
 
 SEED = 42
@@ -278,6 +281,8 @@ async def live(args):
     try:
         async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
             spotify = Spotify(settings, store, client, quota=quota, live_only=True)
+            cache = DiskCache(settings.data_dir / "musicbrainz_cache.sqlite3")
+            data = OpenData(client, Metrics(), cache=cache, contact=settings.open_data_contact, mb_limiter=RateLimiter(1.05))  # fmt: skip
             sent = 0
             for start in range(0, len(items), 50):
                 batch = items[start : start + 50]
@@ -298,11 +303,10 @@ async def live(args):
                             by[d["linked_from"]["id"]] = (candidate_from(d), True)
                 for i in batch:
                     cand, linked = by.get(i["_id"], (None, False))
-                    known = registry.recording(i["mbid"]) or {}
-                    rec = Recording(known.get("title") or "", [known.get("credit_name") or ""], known.get("length_ms") or None, known.get("isrcs") or [])  # fmt: skip
+                    rec = await recording_with_equivalents(data, i["mbid"])  # MusicBrainz only
                     cat = classify(cand, rec, linked)
                     outcomes.append({"item": i, "category": cat, "cand": cand, "rec": rec})
-                    status = {"confirmed-isrc": "confirmed-isrc", "confirmed-metadata": "confirmed-metadata", "unplayable": "unplayable", "not-found": "mismatch"}.get(cat, "mismatch")  # fmt: skip
+                    status = cat if cat in ("confirmed-isrc", "confirmed-metadata", "confirmed-credit-variant", "same-song-edit", "unplayable") else "mismatch"  # fmt: skip
                     registry.set_map(i["mbid"], i["_id"], "labs" if i["side"] == "labs" else "musicbrainz-url", status, audit=True)  # fmt: skip
                 await asyncio.sleep(1.0)
     except ProviderError as exc:
@@ -317,14 +321,12 @@ async def live(args):
 def report_round(n, outcomes, ledger, store, settings):
     cats = [o["category"] for o in outcomes]
     print("\ncategories:", {c: cats.count(c) for c in CATEGORIES})
-    for frame in ("playlist-like", "stress", "ALL (not a headline)"):
-        mine = [
-            o["category"]
-            for o in outcomes
-            if frame.startswith("ALL") or o["item"]["frame"] == frame
-        ]
+    groups = [("frame", "playlist-like"), ("frame", "stress"), ("id source", "labs"), ("id source", "musicbrainz"), ("ALL (not a headline)", None)]  # fmt: skip
+    for kind, name in groups:
+        mine = [o["category"] for o in outcomes if name is None or (o["item"]["frame"] == name if kind == "frame" else o["item"]["side"] == name)]  # fmt: skip
         r = rates(mine)
-        print(f"{frame:22} n={r['n']:3} hard {r['hard']} ({r['hard_rate']:.1%}, 95% {r['hard_ci'][0]:.1%}-{r['hard_ci'][1]:.1%})  soft {r['soft']} ({r['soft_rate']:.1%}, 95% {r['soft_ci'][0]:.1%}-{r['soft_ci'][1]:.1%})")  # fmt: skip
+        label = f"{kind}: {name}" if name else kind
+        print(f"{label:34} n={r['n']:3} HARD {r['hard']} ({r['hard_rate']:.1%}, 95% {r['hard_ci'][0]:.1%}-{r['hard_ci'][1]:.1%})  soft {r['soft']} ({r['soft_rate']:.1%}, 95% {r['soft_ci'][0]:.1%}-{r['soft_ci'][1]:.1%})")  # fmt: skip
     print(
         "units used:",
         sum(r["units"] for r in ledger if r["counted"]),
@@ -334,13 +336,11 @@ def report_round(n, outcomes, ledger, store, settings):
     )
     print("non-confirmed (MBID, category, numeric deltas):")
     for o in outcomes:
-        if not o["category"].startswith("confirmed"):
+        if o["category"] not in ("confirmed-isrc", "confirmed-metadata"):
             print(" ", o["item"]["mbid"], o["category"], deltas(o["cand"], o["rec"]))
-    hard = sum(
-        1 for c in cats if c in ("different-artist", "same-artist-different-song", "not-found")
-    )
+    hard = sum(1 for c in cats if c in HARD)
     print(f"\nrecommendation: {'STOP EARLY: hard errors are frequent (5 or more); talk first.' if hard >= 5 else 'hard errors are few; continue with the next round if you agree.'}")  # fmt: skip
-    confirmed = [o for o in outcomes if o["category"].startswith("confirmed")]
+    confirmed = [o for o in outcomes if o["category"] in PASSES]
     sample = random.Random(SEED).sample(confirmed, min(15, len(confirmed)))
     lines = []
     for label, group in (

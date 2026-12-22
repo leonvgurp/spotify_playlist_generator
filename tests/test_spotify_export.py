@@ -410,3 +410,41 @@ def test_disconnect_removes_the_token_and_account_bound_export_records(tmp_path)
             (tmp_path / "exports").glob("*")
         )
         assert app.state.registry.best_id(mbid(1))  # catalogue facts are not account data
+
+
+# --- edits, live mismatches and strict length (no Spotify content: hand-written) -----------------
+class EditSpotify(FakeSpotify):
+    """/tracks answers: rank 3 is a 40 s edit, rank 4 a live version, rank 5 a credit variant."""
+
+    async def call(self, method, path, **kw):
+        if path == "/tracks":
+            self.calls.append((method, path))
+            out = []
+            for i in kw["params"]["ids"].split(","):
+                rank = int(i.lstrip("sp"))
+                extra = {3: {"duration_ms": 243000, "external_ids": {}}, 4: {"name": "Song 4 (Live)", "duration_ms": 204000, "external_ids": {}}, 5: {"artists": [{"name": "Other Credit"}], "external_ids": {}}}.get(rank, {})  # fmt: skip
+                out.append(catalogue(rank, **extra))
+            return {"tracks": out}
+        return await super().call(method, path, **kw)
+
+
+def test_edits_and_credit_variants_pass_but_a_live_version_is_replaced(tmp_path):
+    doc = make_doc(own=range(1, 16))
+    s, store, reg = service(tmp_path, EditSpotify())
+    final, drops = run(s.resolve(doc, verify="all", yes=True))
+    ranks = [f.row["rank"] for f in final]
+    assert 3 in ranks and 5 in ranks and 4 not in ranks  # only the live mismatch is dropped
+    assert {d["rank"]: d["reason"] for d in drops} == {4: "failed-verification"}
+    by = {f.row["rank"]: f for f in final}
+    assert "edit-variant" in by[3].flags and by[3].status == "same-song-edit"
+    assert "credit-variant" in by[5].flags and by[5].status == "confirmed-credit-variant"
+    assert any(f.tag == "refill" for f in final)
+
+
+def test_strict_length_replaces_edits_and_the_summary_counts_them(tmp_path):
+    s, store, reg = service(tmp_path, EditSpotify())
+    final, drops = run(s.resolve(make_doc(own=range(1, 16)), verify="all", yes=True, strict_length=True))  # fmt: skip
+    assert 3 not in [f.row["rank"] for f in final]
+    s2, store2, _ = service(tmp_path / "x", EditSpotify())
+    state = {"rows": [{"how": "labs", "tag": "", "flags": ["edit-variant"], "rank": 3, "mbid": "m", "status": "same-song-edit", "chosen_by": "", "passed": 0}], "dropped": []}  # fmt: skip
+    assert s2.summary(state, 0)["edit_variant"] == 1
