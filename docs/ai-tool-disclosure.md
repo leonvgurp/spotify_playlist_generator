@@ -99,3 +99,9 @@ Date I checked the retention and training settings of each tool listed above:
 - Live Spotify stage run: 2; units from the quota ledger: {'tracks': 3.0}
 - Notes: ran GET /tracks with three ids once; all three returned; ledger matched the plan; compliance-check passed
 - Spotify Content seen in tool output: none
+
+### 2026-12-22 12:53 UTC · dfa47d1 · audit round 1 report
+- Tool: Claude Code (model named in the commit trailers)
+- Live Spotify stage run: audit; units from the quota ledger: {'tracks': 100.0}
+- Notes: round 1 of the ID audit: two requests of 50 ids; aggregates only were printed; the labelled report is in an encrypted review file; compliance-check passed
+- Spotify Content seen in tool output: none
