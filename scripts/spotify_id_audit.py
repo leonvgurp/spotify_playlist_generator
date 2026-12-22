@@ -104,6 +104,19 @@ def saved_rows(store):
     return rows, seeds
 
 
+async def lb_top(client, token, mbid):
+    """top-recordings-for-artist as a list, or None (a page, an error or a dropped connection)."""
+    for _ in range(2):
+        try:
+            r = await client.get(f"https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/{mbid}", headers={"Authorization": f"Token {token}", "User-Agent": "playlist-garden/0.1"})  # fmt: skip
+            await asyncio.sleep(0.5)
+            body = r.json() if r.status_code == 200 else None
+            return body if isinstance(body, list) else None
+        except (httpx.HTTPError, ValueError):
+            await asyncio.sleep(2)
+    return None
+
+
 async def build_sample(args):
     settings = Settings.load()
     store = Store(settings.data_dir, Vault(settings.key_file))
@@ -145,10 +158,9 @@ async def build_sample(args):
             )
         token = settings.listenbrainz_token
         for m in list(near)[:40]:
-            r = await client.get(f"https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/{m}", headers={"Authorization": f"Token {token}", "User-Agent": "playlist-garden/0.1"})  # fmt: skip
-            await asyncio.sleep(0.4)
-            if r.status_code == 200:
-                top = sorted(r.json(), key=lambda x: -(x.get("total_listen_count") or 0))[:10]
+            body = await lb_top(client, token, m)
+            if body:
+                top = sorted(body, key=lambda x: -(x.get("total_listen_count") or 0))[:10]
                 for rec in rng.sample(top, min(1, len(top))):
                     c = (await data.canonical_rows([rec["recording_mbid"]]))[0]
                     d = await describe(c["canonical_recording_mbid"], "playlist-like", band_of(1))
@@ -162,11 +174,10 @@ async def build_sample(args):
             if exact:
                 names[exact[0]["mbid"]] = name
         for m in list(names):
-            r = await client.get(f"https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/{m}", headers={"Authorization": f"Token {token}", "User-Agent": "playlist-garden/0.1"})  # fmt: skip
-            await asyncio.sleep(0.4)
-            if r.status_code != 200:
+            body = await lb_top(client, token, m)
+            if not body:
                 continue
-            top = sorted(r.json(), key=lambda x: -(x.get("total_listen_count") or 0))
+            top = sorted(body, key=lambda x: -(x.get("total_listen_count") or 0))
             tail = top[100:]
             for rec in rng.sample(tail, min(5, len(tail))):
                 c = (await data.canonical_rows([rec["recording_mbid"]]))[0]
